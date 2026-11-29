@@ -1,6 +1,6 @@
 import { informationalOutputSchemas } from "../src/informational-output-schemas.js";
 import { fakeArtifactStore } from "./fake-r2.js";
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, mock } from "bun:test";
 import { encodeAbiParameters, keccak256 } from "viem";
 import type { Env } from "../src/core.js";
 import {
@@ -595,61 +595,86 @@ describe("pool and position reads", () => {
     expect(result.interpretation).toContain("cumulatively");
   });
 
-  it("returns verified pair candidates with the correct Ve33 manager", async () => {
-    const ve33 = "0xD18685a514E59b06d59824e16Db07e73345d9953";
-    const ve33Positions = "0xdA38ac72CE7220c4dd7719d114ef94eDadb8f068";
-    const derived = derivePoolId({
-      token0,
-      token1,
-      fee: "0",
-      extension: ve33,
-      tickSpacing: 1024,
-    });
-    const result = await getPositionPoolCandidates(
-      env,
-      {
-        chainId: "4663",
-        tokenA: token1,
-        tokenB: token0,
-        minTvlUsd: 0,
-      },
-      (async (input: RequestInfo | URL) => {
-        const url = input.toString();
-        if (url.includes("/tokens/batch?")) {
-          return Response.json([
-            { chain_id: "4663", address: token0, symbol: "ZERO", decimals: 18 },
-            { chain_id: "4663", address: token1, symbol: "ONE", decimals: 6 },
-          ]);
-        }
-        return Response.json({
-          topPools: [
-            {
-              pool_id: BigInt(derived.pool_id).toString(),
-              core_address: BigInt(core).toString(),
-              extension: BigInt(ve33).toString(),
-              fee: "0",
-              tick_spacing: 1024,
-              stableswap_params: null,
-              tvl0_total: "1",
-              tvl1_total: "2",
-            },
-          ],
-        });
-      }) as typeof fetch,
-    );
-
+  it("keeps ordinary candidates while excluding the canonical STONX Ve33 extension", async () => {
+    const ordinary = poolRow(token0);
+    const ve33 = poolRow(stonxExtension);
+    const result = await getPositionPoolCandidates(env, {
+      chainId: "4663", tokenA: token1, tokenB: token0, minTvlUsd: 0,
+    }, (async (input: RequestInfo | URL) => {
+      if (input.toString().includes("/tokens/batch?")) return Response.json([]);
+      return Response.json({ topPools: [ve33.candidate, ordinary.candidate] });
+    }) as typeof fetch);
     expect(informationalOutputSchemas.get_position_pool_candidates!.parse(result)).toEqual(result);
-    expect(result.pair).toEqual({ token0, token1 });
-    expect(result.candidate_count).toBe(1);
+    expect(result.candidates).toHaveLength(1);
     expect(result.candidates[0]).toMatchObject({
-      pool_id: derived.pool_id,
-      core_generation: "v3",
-      pool_type: "concentrated",
-      extension: { type: "ve33" },
-      position_manager: {
-        address: ve33Positions,
-        contract: "Ve33Positions",
-      },
+      rank: 1, pool_id: ordinary.pool_id,
+      position_manager: { contract: "Positions" },
     });
   });
+
+  it("rejects a direct STONX extension filter before upstream access", async () => {
+    const fetcher = mock(() => { throw new Error("unexpected upstream request"); });
+    const input = { chainId: "4663", coreAddress: core, extension: BigInt(stonxExtension).toString() };
+    await expect(listPoolKeys(env, { ...input, pageSize: 2 }, fetcher as unknown as typeof fetch))
+      .rejects.toMatchObject({ code: "unsupported_stonx_lp" });
+    await expect(getPositionPoolCandidates(env, { ...input, tokenA: token0, tokenB: token1, minTvlUsd: 0 }, fetcher as unknown as typeof fetch))
+      .rejects.toMatchObject({ code: "unsupported_stonx_lp" });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("fills pool-key pages across an excluded upstream page", async () => {
+    const ve33 = poolRow(stonxExtension);
+    const ordinary = poolRow(token0);
+    const fetcher = mock(async (input: RequestInfo | URL) => {
+      const after = new URL(input.toString()).searchParams.get("after");
+      return Response.json(after === null
+        ? { pools: [ve33], next_cursor: ve33.pool_id, has_more: true }
+        : { pools: [ordinary], next_cursor: ordinary.pool_id, has_more: false });
+    });
+    const result = await listPoolKeys(env, { chainId: "4663", coreAddress: core, pageSize: 1 }, fetcher as unknown as typeof fetch);
+    expect(result.pools.map((p) => p.pool_id)).toEqual([ordinary.pool_id]);
+    expect(result.page).toMatchObject({ next_after_pool_id: ordinary.pool_id, has_more: false });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects a direct STONX pool ID before fetching tick depth", async () => {
+    const ve33 = poolRow(stonxExtension);
+    const fetcher = mock(async (input: RequestInfo | URL) => {
+      expect(input.toString()).toContain("/poolKeys/");
+      return Response.json(ve33);
+    });
+    const input = { chainId: "4663", coreAddress: core, poolId: ve33.pool_id };
+    await expect(getPool(env, input, fetcher as unknown as typeof fetch)).rejects.toMatchObject({ code: "unsupported_stonx_lp" });
+    await expect(getPoolLiquidity(env, input, fetcher as unknown as typeof fetch)).rejects.toMatchObject({ code: "unsupported_stonx_lp" });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it("hides STONX positions while retaining upstream owner page navigation", async () => {
+    const result = await getPositionsByOwner(env, {
+      owner: token1, page: 1, pageSize: 2,
+    }, (async () => Response.json({
+      data: [
+        { id: "1", chain_id: "0x1237", positions_address: BigInt("0xdA38ac72CE7220c4dd7719d114ef94eDadb8f068").toString() },
+        { id: "2", chain_id: 46630, pool_key: { extension: stonxExtension } },
+      ],
+      pagination: { page: 1, pageSize: 2, totalPages: 2, totalItems: 3 },
+    })) as unknown as typeof fetch);
+    expect(result.positions).toEqual([]);
+    expect(result.tokens).toEqual([]);
+    expect(result.pagination.totalPages).toBe(2);
+  });
 });
+
+const stonxExtension = "0xD18685a514E59b06d59824e16Db07e73345d9953";
+
+function poolRow(extension: string) {
+  const { pool_id } = derivePoolId({ token0, token1, fee: "0", extension, tickSpacing: 1024 });
+  const pool_key = {
+    token0, token1, fee: "0", extension: BigInt(extension).toString(),
+    tick_spacing: "1024", stableswap_params: null,
+  };
+  return {
+    pool_id, pool_key, state: null,
+    candidate: { ...pool_key, core_address: BigInt(core).toString(), pool_id },
+  };
+}

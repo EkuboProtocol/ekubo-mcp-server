@@ -79,7 +79,7 @@ async function fetchArtifact(url: string) {
 }
 
 describe("factual guidance contracts", () => {
-  it("allows alternate routing, lock-preserving allocations and optional checks without weakening handoff", async () => {
+  it("allows alternate routing and optional checks without weakening handoff", async () => {
     const initialized = await rpc("/mcp", "initialize", {
       protocolVersion: "2025-11-25", capabilities: {},
       clientInfo: { name: "guidance-test", version: "1" },
@@ -92,12 +92,9 @@ describe("factual guidance contracts", () => {
     const tool = (name: string) => tools.find((entry) => entry.name === name)!;
     expect(tool("list_tokens").description).toContain("not a choice on the user's behalf");
     expect(tools.some((entry) => entry.name === "get_stonx_allocation_recommendation")).toBe(false);
-    expect(tool("prepare_ve33_stake").description).toContain("explicit shorter duration");
-    expect(tool("prepare_ve33_claim_fees").description).not.toContain("always safe");
     expect(tool("get_quotes_with_plans").inputSchema.properties.slippage_bps.description).toContain("no server default");
     for (const [uri, phrases] of [
       ["ekubo://docs/agent-workflow", ["Re-quoting is supported", "checks are optional", "Re-simulation is supported", "not a server default"]],
-      ["ekubo://docs/ve33-workflow", ["defaults to preserve_existing_locks", "Targets are user-selected"]],
       ["ekubo://docs/execution-plan", ["Reconcile uncertain broadcasts", "new simulation", "integrity"]],
     ] as const) {
       const result = await rpc("/mcp", "resources/read", { uri });

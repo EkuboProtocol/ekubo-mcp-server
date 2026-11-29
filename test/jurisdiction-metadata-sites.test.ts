@@ -15,7 +15,6 @@ const ATTACHED = [
   "server.ts prepare_oracle_capacity_expansion withJurisdiction",
   "server.ts prepare_transfers withJurisdiction",
   "server.ts prepare_twamm_order withJurisdiction",
-  "ve33.ts prepareVe33Reinvest mergeQuoteJurisdictions",
 ];
 
 function srcFiles(): { file: string; text: string }[] {

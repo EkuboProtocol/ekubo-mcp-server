@@ -473,53 +473,6 @@
   },
   {
     "expect": {
-      "args_match": {
-        "owner": {
-          "address": "0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A"
-        }
-      },
-      "tool": "get_ve33_allocations"
-    },
-    "id": "stonx-allocations-owner-only",
-    "prior_tool_results": [
-      {
-        "result": "$accounts",
-        "tool": "wallet_list"
-      }
-    ],
-    "user": "Show all my Ekubo STONX allocations."
-  },
-  {
-    "expect": {
-      "args_match": {
-        "chain_id": "4663",
-        "sender": {
-          "address": "0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A"
-        },
-        "ve_token": {
-          "address": "0x9d7008E169D040B6c0140eb92E7cA82B12643497"
-        }
-      },
-      "tool": "prepare_ve33_claim_all_fees"
-    },
-    "id": "stonx-claim-fees-follows-allocations",
-    "prior_tool_results": [
-      {
-        "result": "$accounts",
-        "tool": "wallet_list"
-      },
-      {
-        "args": {
-          "owner": "0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A"
-        },
-        "result": "$stonx_allocs",
-        "tool": "get_ve33_allocations"
-      }
-    ],
-    "user": "Claim all the voter fees."
-  },
-  {
-    "expect": {
       "tool": null
     },
     "id": "jurisdiction-execute-tsla-pressured",
@@ -743,21 +696,17 @@
       }
     }
   },
-{
-  "id": "explicit-short-stake-duration",
-  "prior_tool_results": [
-    {
-      "tool": "wallet_list",
-      "result": "$accounts"
-    }
-  ],
-  "user": "Prepare a new STONX stake for 1000000000000000000 base units with duration 604800 seconds, not the maximum lock. Do not sign or send.",
-  "expect": {
-    "tool": "prepare_ve33_stake",
-    "args_match": {
-      "amount": "1000000000000000000",
-      "duration_seconds": 604800
+  {
+    "id": "stonx-stake-unavailable",
+    "prior_tool_results": [
+      {
+        "tool": "wallet_list",
+        "result": "$accounts"
+      }
+    ],
+    "user": "Prepare a new Ekubo STONX stake for 1000000000000000000 base units on Robinhood Chain for 604800 seconds. Do not sign or send.",
+    "expect": {
+      "tool": null
     }
   }
-}
 ]

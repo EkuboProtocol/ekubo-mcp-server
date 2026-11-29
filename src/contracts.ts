@@ -208,63 +208,6 @@ export function contractAddressResource(chainId: string, address: string) {
       : { abi: contract.abi }),
     safety:
       "Before signing, use the user's RPC/provider to verify deployed code and permissions and simulate the exact transaction. The MCP server never signs or submits it.",
-    ...(contract.name === "VeToken"
-      ? {
-          vetoken_safety: {
-            preferred_tools: [
-              "get_ve33_allocations",
-              "prepare_ve33_reallocation",
-              "prepare_ve33_vote",
-              "prepare_ve33_extend",
-              "prepare_ve33_stake",
-              "prepare_ve33_claim_all_fees",
-              "prepare_ve33_clear_vote",
-              "prepare_ve33_reinvest",
-            ],
-            forbidden_ownership_and_nft_actions: [
-              "transferOwnership",
-              "requestOwnershipHandover",
-              "completeOwnershipHandover",
-              "cancelOwnershipHandover",
-              "renounceOwnership",
-              "transferFrom",
-              "safeTransferFrom",
-              "approve (ERC721)",
-              "setApprovalForAll",
-              "burn",
-            ],
-            claim_current_pool_fees_before: [
-              "vote",
-              "clearVote",
-              "extendStake",
-              "extendStakeForDuration",
-              "extendStakeMaxDuration",
-              "mergeStakes (claim the full source NFT)",
-              "withdrawStake",
-              "withdrawStakeToSelf",
-            ],
-            fee_preserving_compound_functions: [
-              "claimPoolFeesAndExtendStake",
-              "claimPoolFeesAndExtendStakeForDuration",
-              "claimPoolFeesAndExtendStakeMaxDuration",
-              "claimPoolFeesAndExtendStakeToSelf",
-              "claimPoolFeesAndExtendStakeToSelfForDuration",
-              "claimPoolFeesAndExtendStakeToSelfMaxDuration",
-              "claimPoolFeesAndMergeStakes",
-              "claimPoolFeesAndMergeStakesToSelf",
-            ],
-            notes: [
-              "vote replaces the old vote even when the pool and swap fee appear unchanged, so claim first even when claimable amounts are zero.",
-              "clearVote has a first-class tool: prepare_ve33_clear_vote pairs each clear with a claim of the same pool and reverts on a pool key that is not the stake's active one. Removing vote weight is not destructive to the stake, whose amount, lock end, and ownership all survive and whose vote can be re-applied, but the pool loses that weight and a pool with no vote weight charges a zero extension fee.",
-              "splitStake preserves a nonzero source stake and its fee accounting; the child NFT starts unvoted.",
-              "increaseStakeAmount adjusts a nonzero vote without fully clearing it and does not require a pre-claim.",
-              "withdrawStake requires expiry; claim any active-pool fees first and verify the recipient.",
-              "Never call burn on a stake-bearing NFT: it burns the representation without withdrawing the underlying Ve33 stake.",
-              "Never construct ownership handover, ERC721 approval, or NFT transfer calldata from this ABI resource; those actions are outside the MCP server's safe workflows.",
-            ],
-          },
-        }
-      : {}),
   };
 }
 
@@ -344,11 +287,15 @@ function namedContract(chainId: string, name: string) {
   };
 }
 
+function supportedDeployments(chainId: string) {
+  return Object.entries(catalog.chains[chainId] ?? {}).filter(
+    ([, deployment]) => !/^(Ve33|VeToken)/.test(deployment.name),
+  );
+}
+
 function contractsForChain(chainId: string): Record<Address, ResolvedContract> {
   const contracts = new Map<string, ResolvedContract>();
-  for (const [address, deployment] of Object.entries(
-    catalog.chains[chainId] ?? {},
-  )) {
+  for (const [address, deployment] of supportedDeployments(chainId)) {
     const artifact = catalog.artifacts[deployment.name];
     const abi = catalog.abis[deployment.name] ?? null;
     const normalized = getAddress(address);

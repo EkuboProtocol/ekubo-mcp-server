@@ -1,9 +1,9 @@
-import { fakeArtifactStore } from "./fake-r2.js";
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import type { Env } from "../src/core.js";
+import worker from "../src/index.js";
 import { getLiquidityOpportunities } from "../src/opportunities.js";
-import { toolOutputSchema } from "../src/server.js";
 import { derivePoolId } from "../src/pools.js";
+import { fakeArtifactStore } from "./fake-r2.js";
 
 const env = {
   ARTIFACT_STORE: fakeArtifactStore(),
@@ -19,11 +19,11 @@ const env = {
 const chainId = "4663";
 const token0 = "0x0000000000000000000000000000000000000000";
 const token1 = "0x1111111111111111111111111111111111111111";
-const reward = "0x570C5aa79c798E7A418412cC8399ae5bcCe570C5";
+const reward = "0x2222222222222222222222222222222222222222";
 const core = "0x00000000000014aA86C5d3c41765bb24e11bd701";
 const boostedExtension = "0xd4b54d0ca6979da05f25895e6e269e678ba00f9e";
-const ve33Extension = "0xD18685a514E59b06d59824e16Db07e73345d9953";
 const nowMs = Date.parse("2026-08-02T12:00:00.000Z");
+const tool = "get_liquidity_opportunities";
 
 const boostedPoolId = derivePoolId({
   token0,
@@ -32,313 +32,240 @@ const boostedPoolId = derivePoolId({
   tickSpacing: 1024,
   extension: boostedExtension,
 }).pool_id;
-const ve33PoolId = derivePoolId({
+
+const stats = {
+  chain_id: "0x1237",
   token0,
   token1,
-  fee: "0",
-  tickSpacing: 1024,
-  extension: ve33Extension,
-}).pool_id;
+  volume0_24h: "1000000000000000000",
+  volume1_24h: "2000000000",
+  fees0_24h: "1000000000000000",
+  fees1_24h: "2000000",
+  ve33_fees0_24h: "1000000000000000000000",
+  ve33_fees1_24h: "1000000000000000000000",
+  ve33_fees0_7d: "123",
+  stonx_fees1_30d: "456",
+  tvl0_delta_24h: "0",
+  tvl1_delta_24h: "0",
+  tvl0_total: "1000000000000000000",
+  tvl1_total: "2000000000",
+  depth0: "500000000000000000",
+  depth1: "1000000000",
+};
+const boost = {
+  ...stats,
+  pool_id: BigInt(boostedPoolId).toString(),
+  fee: "1844674407370955",
+  tick_spacing: 1024,
+  core_address: core,
+  extension: boostedExtension,
+  depth_percent: 0.05,
+  stableswap_params: null,
+  boosts: {
+    donate_rate0: "1",
+    donate_rate1: "0",
+    last_donated_time: 1,
+    future_donation_deltas: [],
+  },
+};
+const campaign = {
+  slug: "active",
+  name: "Active rewards",
+  chain_id: stats.chain_id,
+  coreAddress: core,
+  allowedExtensions: ["0x0"],
+  startTime: "2026-08-01T00:00:00.000Z",
+  endTime: null,
+  rewardToken: reward,
+  pairs: [
+    {
+      token0,
+      token1,
+      daily_rewards_token0: "500000000000000000",
+      daily_rewards_token1: "500000000000000000",
+      depth0: stats.depth0,
+      depth1: stats.depth1,
+    },
+  ],
+};
 
-function stats() {
-  return {
-    volume0_24h: "1000000000000000000",
-    volume1_24h: "2000000000",
-    fees0_24h: "1000000000000000",
-    fees1_24h: "2000000",
-    ve33_fees0_24h: "0",
-    ve33_fees1_24h: "0",
-    tvl0_delta_24h: "0",
-    tvl1_delta_24h: "0",
-    tvl0_total: "1000000000000000000",
-    tvl1_total: "2000000000",
-    depth0: "500000000000000000",
-    depth1: "1000000000",
-  };
-}
-
-function fixtureFetch(requests: string[]) {
+function fixtureFetch(requests: URL[]) {
   return (async (input: RequestInfo | URL) => {
-    const url = input.toString();
+    const url = new URL(input.toString());
     requests.push(url);
-    if (url.includes("/overview/pairs")) {
-      return Response.json({
-        topPairs: [
-          {
-            ...stats(),
-            chain_id: "0x1237",
-            token0,
-            token1,
-            min_depth_percent: 0.05,
-          },
-        ],
-      });
-    }
-    if (url.includes("/overview/boosted-fees-pools")) {
-      return Response.json({
-        pools: [
-          {
-            ...stats(),
-            chain_id: "0x1237",
-            token0,
-            token1,
-            pool_id: BigInt(boostedPoolId).toString(),
-            fee: "1844674407370955",
-            tick_spacing: 1024,
-            core_address: core,
-            extension: boostedExtension,
-            depth_percent: 0.05,
-            stableswap_params: null,
-            boosts: {
-              donate_rate0: "1",
-              donate_rate1: "0",
-              last_donated_time: 1,
-              future_donation_deltas: [],
+    switch (url.pathname) {
+      case "/overview/pairs":
+        return Response.json({ topPairs: [stats, { chain_id: "0x1236" }] });
+      case "/overview/boosted-fees-pools":
+        return Response.json({
+          pools: [
+            boost,
+            { ...boost, boosts: null },
+            {
+              ...boost,
+              token1: "0x3333333333333333333333333333333333333333",
+              extension: "0xd18685a514e59b06d59824e16db07e73345d9953",
             },
-          },
-        ],
-      });
+          ],
+        });
+      case "/campaigns":
+        return Response.json({
+          campaigns: [
+            campaign,
+            { ...campaign, chain_id: "0x1", slug: "wrong-chain" },
+            { ...campaign, endTime: "2026-08-01T12:00:00Z", slug: "expired" },
+          ],
+        });
+      case "/tokens/batch":
+        return Response.json([
+          { address: token0, symbol: "ETH", decimals: 18, usd_price: 2000 },
+          { address: token1, symbol: "USD", decimals: 6, usd_price: 1 },
+          { address: reward, symbol: "BONUS", decimals: 18, usd_price: 2 },
+        ].map((token) => ({ ...token, chain_id: stats.chain_id })));
+      default:
+        throw new Error(`Unexpected upstream request: ${url}`);
     }
-    if (url.includes("/campaigns")) {
-      return Response.json({
-        campaigns: [
-          {
-            slug: "active",
-            name: "Active rewards",
-            chain_id: "0x1237",
-            coreAddress: core,
-            allowedLockers: null,
-            allowedExtensions: ["0x0"],
-            startTime: "2026-08-01T00:00:00.000Z",
-            endTime: "2026-08-03T00:00:00.000Z",
-            rewardToken: reward,
-            nextDropTime: null,
-            pairs: [
-              {
-                token0,
-                token1,
-                scheduled: "0",
-                distributed: "0",
-                daily_rewards_token0: "500000000000000000",
-                daily_rewards_token1: "500000000000000000",
-                realized_volatility: null,
-                depth_percent: 0.05,
-                depth0: "500000000000000000",
-                depth1: "1000000000",
-              },
-            ],
-          },
-        ],
-      });
-    }
-    if (url.includes("/ve33/") && url.includes("/pools")) {
-      return Response.json({
-        data: [
-          {
-            ...stats(),
-            chain_id: "0x1237",
-            pool_key_id: "7",
-            pool_id: ve33PoolId,
-            token0,
-            token1,
-            fee: "0",
-            tick_spacing: 1024,
-            core_address: core,
-            extension: ve33Extension,
-            pool_key: {
-              token0,
-              token1,
-              fee: "0x0",
-              tick_spacing: "0x400",
-              extension: ve33Extension,
-              stableswap_params: null,
-            },
-            pool_state: { sqrt_ratio: "1", tick: 0, liquidity: "1" },
-            pool_total_vote_weight: "100",
-            swap_fee: "1",
-            depth_percent: 0.05,
-            last_event_id: "1",
-          },
-        ],
-        total_vote_weight: "100",
-        pagination: {
-          page: 1,
-          pageSize: 200,
-          totalPages: 1,
-          totalItems: 1,
-        },
-      });
-    }
-    if (url.includes("/tokens/batch")) {
-      return Response.json([
-        {
-          chain_id: "0x1237",
-          address: token0,
-          name: "Ether",
-          symbol: "ETH",
-          decimals: 18,
-          usd_price: 2000,
-          visibility_priority: 1,
-        },
-        {
-          chain_id: "0x1237",
-          address: token1,
-          name: "Dollar",
-          symbol: "USD",
-          decimals: 6,
-          usd_price: 1,
-          visibility_priority: 1,
-        },
-        {
-          chain_id: "0x1237",
-          address: reward,
-          name: "STONX",
-          symbol: "STONX",
-          decimals: 18,
-          usd_price: 2,
-          visibility_priority: 1,
-        },
-      ]);
-    }
-    return new Response("not found", { status: 404 });
   }) as typeof fetch;
 }
 
+async function rpc(method: string, params: Record<string, unknown> = {}) {
+  const response = await worker.fetch(
+    new Request("https://mcp.ekubo.org/mcp", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        "mcp-protocol-version": "2025-11-25",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    }),
+    env,
+    {} as ExecutionContext,
+  );
+  const text = await response.text();
+  return JSON.parse(text.startsWith("{")
+    ? text
+    : text.split("\n").find((line) => line.startsWith("data: "))!.slice(6));
+}
+
+function call(args: Record<string, unknown>) {
+  return rpc("tools/call", { name: tool, arguments: args });
+}
+
+function expectNoProjection(result: unknown) {
+  const text = JSON.stringify(result);
+  expect(text).not.toMatch(/ve33|stonx|local_read_requirement|projected_emissions/i);
+}
+
 describe("liquidity opportunities", () => {
-  it("returns a provisional UI-equivalent feed plus a wallet-local ve33 read", async () => {
-    const requests: string[] = [];
+  it("ranks generic boosts and campaigns on Robinhood without voter fees or projection reads", async () => {
+    const requests: URL[] = [];
     const result = await getLiquidityOpportunities(
       env,
-      {
-        types: ["boosted_fees", "incentive", "ve33_emissions"],
-        limit: 25,
-      },
+      { chainId, types: ["boosted_fees", "incentive"], limit: 25 },
       fixtureFetch(requests),
       nowMs,
     );
-
-    expect(result.status).toBe("provisional_local_read_required");
-    expect(result.ranking_complete).toBe(false);
-    expect(result.opportunities.map((opportunity) => opportunity.type)).toEqual([
-      "boosted_fees",
-      "incentive",
-      "ve33_emissions",
+    expect(result).toMatchObject({
+      status: "complete",
+      ranking_complete: true,
+      opportunity_count_before_limit: 2,
+      opportunities: [
+        {
+          type: "incentive",
+          apr_denominator_usd: 4000,
+          apr_components: { pair_fees_apr: 0.365, active_incentives_apr: 0.1825 },
+          active_campaigns: [{ slug: "active", apr: 0.1825, daily_reward: "1000000000000000000" }],
+          next_step: { tool: "get_position_pool_candidates" },
+        },
+        {
+          type: "boosted_fees",
+          apr: 0.365,
+          apr_percent: 36.5,
+          pool: { pool_id: boostedPoolId },
+          next_step: {
+            inspect: { tool: "get_pool" },
+            prepare_deposit: { tool: "prepare_lp_position_deposit" },
+          },
+        },
+      ],
+    });
+    expect(result.opportunities[0].apr as number).toBeCloseTo(0.5475);
+    expectNoProjection(result);
+    expect(requests.map((url) => url.pathname)).toEqual([
+      "/overview/pairs", "/overview/boosted-fees-pools", "/campaigns", "/tokens/batch",
     ]);
-    expect(result.local_read_requirement).toMatchObject({
-      status: "not_executed",
-      chain_id: "4663",
-      block_parameter: "pending",
-      read_calls: {
-        chain_id: "4663",
-        calls: [
-          {
-            id: "ve33-emission-state",
-            decode: {
-              kind: "function_result",
-              function_name: "getEmissionState",
-            },
-          },
-        ],
-      },
-      resume: {
-        arguments: {
-          ve33_emission_state: {
-            current_timestamp:
-              "<wallet_batch_eth_call.results[0].decoded.currentTimestamp>",
-            current_emission_rate:
-              "<wallet_batch_eth_call.results[0].decoded.currentEmissionRate>",
-            total_remaining_emissions:
-              "<wallet_batch_eth_call.results[0].decoded.totalRemainingEmissions>",
-          },
-        },
-      },
-    });
-    expect(requests.some((url) => url.includes("/tokens/batch?"))).toBe(true);
+    expect(requests[3].searchParams.getAll("id").sort()).toEqual([
+      `${chainId}:${token0}`, `${chainId}:${token1}`, `${chainId}:${reward}`,
+    ]);
   });
 
-  it("completes projection math and returns actionable pool handoffs", async () => {
-    const currentEmissionRate = 1n << 32n;
-    const result = await getLiquidityOpportunities(
-      env,
-      {
-        chainId,
-        types: ["boosted_fees", "incentive", "ve33_emissions"],
-        limit: 25,
-        ve33EmissionState: {
-          currentTimestamp: "1785672000",
-          currentEmissionRate: currentEmissionRate.toString(),
-          totalRemainingEmissions: "1000000000000000000000",
-        },
-      },
-      fixtureFetch([]),
-      nowMs,
+  it("applies token and APR filters before counting and limits only the returned rows", async () => {
+    const input = { chainId, types: ["boosted_fees", "incentive"], limit: 1 } as const;
+    const ranked = await getLiquidityOpportunities(
+      env, { ...input, types: [...input.types], token: "0x0" }, fixtureFetch([]), nowMs,
     );
-
-    expect(result.status).toBe("complete");
-    expect(result.ranking_complete).toBe(true);
-    expect(result.local_read_requirement).toBeNull();
-    const boosted = result.opportunities.find(
-      (opportunity) => opportunity.type === "boosted_fees",
+    expect(ranked.opportunity_count_before_limit).toBe(2);
+    expect(ranked.opportunities).toHaveLength(1);
+    expect(ranked.opportunities[0].type).toBe("incentive");
+    const empty = await getLiquidityOpportunities(
+      env, { ...input, types: [...input.types], minApr: 1 }, fixtureFetch([]), nowMs,
     );
-    expect(boosted).toMatchObject({
-      apr: 0.365,
-      apr_percent: 36.5,
-      pool: { pool_id: boostedPoolId },
-      next_step: {
-        inspect: { tool: "get_pool" },
-        prepare_deposit: { tool: "prepare_lp_position_deposit" },
-      },
-    });
-    const ve33 = result.opportunities.find(
-      (opportunity) => opportunity.type === "ve33_emissions",
-    );
-    expect(ve33).toMatchObject({
-      projected_emissions_24h: "86400",
-      pool: { pool_id: ve33PoolId },
-    });
-    const incentive = result.opportunities.find(
-      (opportunity) => opportunity.type === "incentive",
-    );
-    expect(incentive).toMatchObject({
-      active_campaigns: [{ slug: "active", apr: 0.1825 }],
-      next_step: { tool: "get_position_pool_candidates" },
-    });
+    expect(empty.opportunity_count_before_limit).toBe(0);
+    expect(empty.opportunities).toEqual([]);
   });
 
-  it("does not require a ve33 read for a boosted-fees-only request", async () => {
-    const result = await getLiquidityOpportunities(
-      env,
-      { chainId, types: ["boosted_fees"], limit: 1 },
-      fixtureFetch([]),
-      nowMs,
-    );
-    expect(result.status).toBe("complete");
-    expect(result.local_read_requirement).toBeNull();
-    expect(result.opportunities).toHaveLength(1);
-  });
-
-  it("validates both branches against the declared output schema", async () => {
-    const schema = toolOutputSchema("get_liquidity_opportunities");
-    if (schema === undefined) {
-      throw new Error("expected a declared output schema for the tool");
+  it("discovers only generic opportunity inputs and invokes the default feed through MCP", async () => {
+    const fetch = spyOn(globalThis, "fetch").mockImplementation(fixtureFetch([]));
+    try {
+      const list = await rpc("tools/list");
+      const entry = list.result.tools.find(({ name }: { name: string }) => name === tool);
+      expect(entry.inputSchema.properties.types.items.enum).toEqual(["boosted_fees", "incentive"]);
+      expect(entry.inputSchema.properties.types.default).toEqual(["boosted_fees", "incentive"]);
+      expectNoProjection(entry);
+      const { result } = await call({ chain_id: chainId });
+      expect(result.isError).not.toBe(true);
+      expect(result.structuredContent).toMatchObject({
+        ranking_complete: true,
+        opportunities: [{ type: "incentive" }, { type: "boosted_fees" }],
+      });
+      expectNoProjection(result.structuredContent);
+    } finally {
+      fetch.mockRestore();
     }
+  });
 
-    const requiringRead = await getLiquidityOpportunities(
-      env,
-      { types: ["boosted_fees", "incentive", "ve33_emissions"], limit: 25 },
-      fixtureFetch([]),
-      nowMs,
-    );
-    expect(requiringRead.local_read_requirement).not.toBeNull();
-    expect(schema.safeParse(requiringRead).success).toBe(true);
+  it("rejects retired or invalid inputs without fetching upstream", async () => {
+    const fetch = spyOn(globalThis, "fetch").mockImplementation(fixtureFetch([]));
+    try {
+      for (const args of [
+        { types: ["ve33_emissions"] }, { types: [] }, { token: "USD" }, { limit: 101 },
+        { ve33_emission_state: {} }, { chain_id: "46630" },
+      ]) {
+        const response = await call(args);
+        expect(Boolean(response.error || response.result?.isError)).toBe(true);
+      }
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      fetch.mockRestore();
+    }
+  });
 
-    const noReadRequired = await getLiquidityOpportunities(
-      env,
-      { chainId, types: ["boosted_fees"], limit: 1 },
-      fixtureFetch([]),
-      nowMs,
-    );
-    expect(noReadRequired.local_read_requirement).toBeNull();
-    expect(schema.safeParse(noReadRequired).success).toBe(true);
+  it("reports malformed responses, HTTP failures and timeouts with retry guidance", async () => {
+    const fetch = spyOn(globalThis, "fetch");
+    try {
+      for (const [upstream, code] of [
+        [() => Promise.resolve(Response.json(null)), "invalid_upstream_response"],
+        [() => Promise.resolve(new Response("unavailable", { status: 503 })), "upstream_error"],
+        [() => Promise.reject(new DOMException("timed out", "TimeoutError")), "upstream_timeout"],
+      ] as const) {
+        fetch.mockImplementation(Object.assign(upstream, { preconnect: () => {} }));
+        const { result } = await call({ types: ["boosted_fees"] });
+        expect(result.isError).toBe(true);
+        expect(result.structuredContent.error).toMatchObject({ code, message: expect.stringContaining("retry") });
+      }
+    } finally {
+      fetch.mockRestore();
+    }
   });
 });

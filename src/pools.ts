@@ -27,6 +27,10 @@ import {
 import { type Env, getTokens, ServiceError, TOKEN_MULTIPLIER_NOTE } from "./core.js";
 import {
   buildPositionStateReadPlan,
+  hasStonxLpDeployment,
+  isStonxIndexedPosition,
+  isStonxLpExtension,
+  unsupportedStonxLp,
   type IndexedPosition,
   positionTokenIdentifiers,
 } from "./position-state.js";
@@ -59,13 +63,6 @@ const V3_CORE_ADDRESS = getAddress(
 const V2_POSITIONS_ADDRESS = getAddress(
   "0xA37cc341634AFD9E0919D334606E676dbAb63E17",
 );
-const VE33_POSITIONS_ADDRESS = getAddress(
-  "0xdA38ac72CE7220c4dd7719d114ef94eDadb8f068",
-);
-const VE33_EXTENSION_ADDRESS = getAddress(
-  "0xD18685a514E59b06d59824e16Db07e73345d9953",
-);
-
 export function canonicalChainId(value: string | number): string {
   if (typeof value === "number") {
     if (!Number.isSafeInteger(value) || value < 1) {
@@ -182,7 +179,9 @@ export async function getPositionsByOwner(
       "Position ownership response must contain data and pagination",
     );
   }
-  const positions = normalizeChainIdFields(response.data);
+  const positions = normalizeChainIdFields(response.data).filter(
+    (position) => !isStonxIndexedPosition(position),
+  );
   const readablePositions = positions.filter(isIndexedPosition);
   const tokenIdentifiers = uniqueTokenIdentifiers(
     readablePositions.flatMap(positionTokenIdentifiers),
@@ -252,14 +251,16 @@ export async function getPositionsByOwner(
     read_semantics: {
       read_only: true,
       never_broadcast:
-        "Aggregates may contain simulated state-changing refresh calls for TWAMM or Ve33. Execute them only as eth_call; never submit them as transactions.",
+        "Aggregates may contain simulated state-changing refresh calls for TWAMM. Execute them only as eth_call; never submit them as transactions.",
     },
     tokens,
     token_metadata_note:
       `Canonical token metadata and current USD prices used by the Ekubo interface. Join by canonical chain_id and numeric address; usd_price may be null. ${TOKEN_MULTIPLIER_NOTE}`,
     current_state_note:
-      "Indexed liquidity and pool_state are discovery snapshots. For fresh pending state, pass each current_state_reads entry's read_calls_reference unchanged as wallet_batch_eth_call's reference argument, as a variable from this result in the same code block (const ref = result.current_state_reads[0].read_calls_reference; reference: ref), never retyping url, bytes or integrity. Each position's current_state.state_call_id is the join key to results[].id in the wallet's response; require every inner call to succeed, retain raw return data, and compare the decoded owner with expected_owner before using pending principal, fees or Ve33 rewards.",
+      "Indexed liquidity and pool_state are discovery snapshots. For fresh pending state, pass each current_state_reads entry's read_calls_reference unchanged as wallet_batch_eth_call's reference argument, as a variable from this result in the same code block (const ref = result.current_state_reads[0].read_calls_reference; reference: ref), never retyping url, bytes or integrity. Each position's current_state.state_call_id is the join key to results[].id in the wallet's response; require every inner call to succeed, retain raw return data, and compare the decoded owner with expected_owner before using pending principal or fees.",
     pagination: response.pagination,
+    pagination_note:
+      "Positions are filtered after upstream paging. STONX Ve33 LP positions are omitted; a page can be short or empty even when later upstream pages exist.",
     cache: {
       mcp_result_storage: "wallet_read_bundles_only",
       upstream_cache_control: "no-cache",
@@ -275,14 +276,20 @@ function isIndexedPosition(value: unknown): value is IndexedPosition {
     (typeof value.chain_id === "string" || typeof value.chain_id === "number") &&
     typeof value.id === "string" &&
     typeof value.positions_address === "string" &&
-    isRecord(poolKey) &&
-    typeof poolKey.token0 === "string" &&
-    typeof poolKey.token1 === "string" &&
-    typeof poolKey.fee === "string" &&
-    typeof poolKey.extension === "string" &&
+    isIndexedPositionPoolKey(poolKey) &&
     isRecord(bounds) &&
     typeof bounds.lower === "number" &&
     typeof bounds.upper === "number"
+  );
+}
+
+function isIndexedPositionPoolKey(value: unknown) {
+  return (
+    isRecord(value) &&
+    typeof value.token0 === "string" &&
+    typeof value.token1 === "string" &&
+    typeof value.fee === "string" &&
+    typeof value.extension === "string"
   );
 }
 
@@ -380,36 +387,12 @@ export async function getPool(
   }
   const poolIdValue = unsigned(input.poolId, "pool_id");
   const poolId = numberToHex(poolIdValue, { size: 32 });
-  const base = normalizedBase(env.EKUBO_API_URL);
-  const response = await fetchJson<Record<string, unknown>>(
-    new URL(
-      `/poolKeys/${encodeURIComponent(input.chainId)}/${encodeURIComponent(coreAddress)}/${encodeURIComponent(poolId)}`,
-      base,
-    ),
+  const { key, poolKey, poolState } = await fetchVerifiedPoolKey(
+    env,
+    { chainId: input.chainId, coreAddress, poolId, generation },
     fetcher,
   );
-  if (!isRecord(response.pool_key)) {
-    throw new ServiceError(
-      "invalid_upstream_response",
-      "Pool key response is missing pool_key",
-    );
-  }
-  const key = poolKeyFromApi(response.pool_key);
-  const token0 = normalizeAddress(key.token0);
-  const token1 = normalizeAddress(key.token1);
-  const config =
-    generation === "v3" ? encodePoolConfig(key) : encodeV2PoolConfig(key);
-  assertUpstreamConfigMatches(generation, response.pool_key, config);
-  const derivedPoolId = derivePoolIdFromConfig(token0, token1, config);
-  if (BigInt(derivedPoolId) !== poolIdValue) {
-    throw new ServiceError(
-      "invalid_upstream_response",
-      "Indexed pool key does not derive to the requested pool_id",
-      { requested_pool_id: poolId, derived_pool_id: derivedPoolId },
-    );
-  }
-  const poolKey = { token0, token1, config };
-  const poolState = isRecord(response.state) ? response.state : null;
+  const { config } = poolKey;
   const currentStateQuery =
     generation === "v3"
       ? (buildPoolStateReadBundle({
@@ -445,6 +428,51 @@ export async function getPool(
       pool_key_upstream_max_age_seconds: 1800,
       pool_state_upstream_max_age_seconds: 180,
     },
+  };
+}
+
+async function fetchVerifiedPoolKey(
+  env: Env,
+  input: { chainId: string; coreAddress: Address; poolId: Hex; generation: "v2" | "v3" },
+  fetcher: Fetcher,
+) {
+  const { chainId, coreAddress, poolId, generation } = input;
+  const poolIdValue = BigInt(poolId);
+  const base = normalizedBase(env.EKUBO_API_URL);
+  const response = await fetchJson<Record<string, unknown>>(
+    new URL(
+      `/poolKeys/${encodeURIComponent(chainId)}/${encodeURIComponent(coreAddress)}/${encodeURIComponent(poolId)}`,
+      base,
+    ),
+    fetcher,
+  );
+  if (!isRecord(response.pool_key)) {
+    throw new ServiceError(
+      "invalid_upstream_response",
+      "Pool key response is missing pool_key",
+    );
+  }
+  const key = poolKeyFromApi(response.pool_key);
+  if (isStonxLpExtension(chainId, key.extension)) {
+    throw unsupportedStonxLp("pool_id");
+  }
+  const token0 = normalizeAddress(key.token0);
+  const token1 = normalizeAddress(key.token1);
+  const config =
+    generation === "v3" ? encodePoolConfig(key) : encodeV2PoolConfig(key);
+  assertUpstreamConfigMatches(generation, response.pool_key, config);
+  const derivedPoolId = derivePoolIdFromConfig(token0, token1, config);
+  if (BigInt(derivedPoolId) !== poolIdValue) {
+    throw new ServiceError(
+      "invalid_upstream_response",
+      "Indexed pool key does not derive to the requested pool_id",
+      { requested_pool_id: poolId, derived_pool_id: derivedPoolId },
+    );
+  }
+  return {
+    key,
+    poolKey: { token0, token1, config },
+    poolState: isRecord(response.state) ? response.state : null,
   };
 }
 
@@ -484,6 +512,9 @@ export async function listPoolKeys(
     input.extension === undefined
       ? undefined
       : normalizeAddress(input.extension);
+  if (isStonxLpExtension(input.chainId, extensionFilter)) {
+    throw unsupportedStonxLp("extension");
+  }
   const afterPoolId =
     input.afterPoolId === undefined
       ? undefined
@@ -499,21 +530,10 @@ export async function listPoolKeys(
   if (extensionFilter !== undefined) {
     url.searchParams.set("extension", extensionFilter);
   }
-  if (afterPoolId !== undefined) url.searchParams.set("after", afterPoolId);
-  url.searchParams.set("limit", input.pageSize.toString());
-  const response = await fetchJson<Record<string, unknown>>(url, fetcher);
-  if (
-    !Array.isArray(response.pools) ||
-    typeof response.has_more !== "boolean" ||
-    (response.next_cursor !== null && typeof response.next_cursor !== "string")
-  ) {
-    throw new ServiceError(
-      "invalid_upstream_response",
-      "Pool key listing must contain pools, next_cursor, and has_more",
-    );
-  }
-  const pools = response.pools.map((entry, index) =>
-    normalizeListedPool(input.chainId, generation, entry, index),
+  const { pools, nextCursor, hasMore } = await fetchListedPools(
+    url,
+    { chainId: input.chainId, generation, pageSize: input.pageSize, afterPoolId },
+    fetcher,
   );
   const onchainIndex = poolKeyIndexContract(input.chainId);
   return {
@@ -529,12 +549,11 @@ export async function listPoolKeys(
     page: {
       page_size: input.pageSize,
       after_pool_id: afterPoolId ?? null,
-      next_after_pool_id:
-        typeof response.next_cursor === "string" ? response.next_cursor : null,
-      has_more: response.has_more,
+      next_after_pool_id: nextCursor,
+      has_more: hasMore,
     },
     pagination_note:
-      "Pools are ordered by ascending pool_id. Pass next_after_pool_id as after_pool_id to fetch the next page; pool ids are keccak hashes, so a newly initialized pool can land inside an already-fetched range within the upstream cache window.",
+      "Pools are ordered by ascending pool_id and exclude STONX Ve33 pools. Pages can be short when scanning a range of excluded pools. Pass next_after_pool_id as after_pool_id to fetch the next page; pool ids are keccak hashes, so a newly initialized pool can land inside an already-fetched range within the upstream cache window.",
     onchain_index:
       onchainIndex === undefined
         ? null
@@ -555,6 +574,51 @@ export async function listPoolKeys(
       upstream_max_age_seconds: 1800,
     },
   };
+}
+
+async function fetchListedPools(
+  url: URL,
+  input: { chainId: string; generation: "v2" | "v3"; pageSize: number; afterPoolId?: Hex },
+  fetcher: Fetcher,
+) {
+  const pools: ReturnType<typeof normalizeListedPool>[] = [];
+  let cursor: string | null = input.afterPoolId ?? null;
+  let hasMore = true;
+  // Bound upstream work even if an entire range contains excluded pools.
+  for (let i = 0; i < 4 && hasMore && pools.length < input.pageSize; i += 1) {
+    const page = await fetchListedPoolPage(url, cursor, input.pageSize - pools.length, fetcher);
+    const eligibleRows = page.rows.filter((row) => !isStonxPoolKeyRow(input.chainId, row));
+    pools.push(...eligibleRows.map((row, index) =>
+      normalizeListedPool(input.chainId, input.generation, row, index),
+    ));
+    cursor = page.cursor;
+    hasMore = page.hasMore;
+  }
+  return { pools, nextCursor: cursor, hasMore };
+}
+
+async function fetchListedPoolPage(url: URL, cursor: string | null, limit: number, fetcher: Fetcher) {
+  if (cursor !== null) url.searchParams.set("after", cursor);
+  url.searchParams.set("limit", limit.toString());
+  const response = await fetchJson<Record<string, unknown>>(url, fetcher);
+  if (
+    !Array.isArray(response.pools) ||
+    typeof response.has_more !== "boolean" ||
+    (response.next_cursor !== null && typeof response.next_cursor !== "string")
+  ) {
+    throw new ServiceError(
+      "invalid_upstream_response",
+      "Pool key listing must contain pools, next_cursor, and has_more",
+    );
+  }
+  if (response.has_more && (response.next_cursor === null || response.next_cursor === cursor)) {
+    throw new ServiceError("invalid_upstream_response", "Pool key listing cursor did not advance; retry the page");
+  }
+  return { rows: response.pools, cursor: response.next_cursor, hasMore: response.has_more };
+}
+
+function isStonxPoolKeyRow(chainId: string, row: unknown) {
+  return isRecord(row) && isRecord(row.pool_key) && isStonxLpExtension(chainId, row.pool_key.extension);
 }
 
 function normalizeListedPool(
@@ -686,6 +750,12 @@ export async function getPoolLiquidity(
   const coreAddress = normalizeAddress(input.coreAddress);
   const poolIdValue = unsigned(input.poolId, "pool_id");
   const poolId = numberToHex(poolIdValue, { size: 32 });
+  if (hasStonxLpDeployment(input.chainId)) {
+    const generation = coreGeneration(coreAddress);
+    if (generation === "v3") {
+      await fetchVerifiedPoolKey(env, { chainId: input.chainId, coreAddress, poolId, generation }, fetcher);
+    }
+  }
   const url = new URL(
     `/pools/${encodeURIComponent(input.chainId)}/${encodeURIComponent(coreAddress)}/${encodeURIComponent(poolId)}/liquidity`,
     normalizedBase(env.EKUBO_API_URL),
@@ -744,6 +814,9 @@ export async function getPositionPoolCandidates(
     input.extension === undefined
       ? undefined
       : normalizeAddress(input.extension);
+  if (isStonxLpExtension(input.chainId, extensionFilter)) {
+    throw unsupportedStonxLp("extension");
+  }
   const url = new URL(
     `/pair/${encodeURIComponent(input.chainId)}/${encodeURIComponent(token0)}/${encodeURIComponent(token1)}/pools`,
     normalizedBase(env.EKUBO_API_URL),
@@ -758,6 +831,7 @@ export async function getPositionPoolCandidates(
   }
 
   const candidates = response.topPools
+    .filter((entry) => !isRecord(entry) || !isStonxLpExtension(input.chainId, entry.extension))
     .map((entry, index) =>
       normalizePoolCandidate(input.chainId, token0, token1, entry, index),
     )
@@ -798,7 +872,7 @@ export async function getPositionPoolCandidates(
       initialized_only:
         "Every returned row is an indexed existing pool. min_tvl_usd defaults to zero so initialized pools with negligible liquidity remain discoverable.",
       position_manager:
-        "Use each candidate's position_manager when constructing a position. Ve33 pools use Ve33Positions; ordinary v3 pools use Positions; legacy v2 pools use the v2 Positions manager.",
+        "Use each candidate's position_manager when constructing a position. V3 pools use Positions; legacy v2 pools use the v2 Positions manager.",
       exact_pool_key:
         "Use pool_key.config verbatim. pool_id was independently re-derived and checked against the indexed row.",
     },
@@ -973,7 +1047,7 @@ function normalizePoolCandidate(
     );
   }
   const poolType = stableswapParams === null ? "concentrated" : "stableswap";
-  const manager = positionManager(chainId, generation, extension);
+  const manager = positionManager(chainId, generation);
   return {
     rank: index + 1,
     pool_id: poolId,
@@ -1017,7 +1091,9 @@ function normalizePoolCandidate(
       ...manager,
       resource_uri: `ekubo://contracts/evm/${chainId}/${manager.address}`,
     },
-    stats: normalizeChainIdFields(value),
+    stats: normalizeChainIdFields(Object.fromEntries(
+      Object.entries(value).filter(([field]) => !/^(?:ve33|stonx)_/i.test(field)),
+    )),
   };
 }
 
@@ -1091,17 +1167,9 @@ function encodeV2PoolConfig(input: PoolKeyInput): Hex {
 function positionManager(
   chainId: string,
   generation: "v2" | "v3",
-  extension: Address,
 ) {
   if (generation === "v2") {
     return { address: V2_POSITIONS_ADDRESS, contract: "Positions", version: "v2" };
-  }
-  if (extension === VE33_EXTENSION_ADDRESS) {
-    return {
-      address: VE33_POSITIONS_ADDRESS,
-      contract: "Ve33Positions",
-      version: "v3",
-    };
   }
   return {
     address: positionsV3Address(chainId),
@@ -1126,7 +1194,6 @@ function extensionType(generation: "v2" | "v3", extension: Address) {
           ["0x5555ff9ff2757500bf4ee020dcfd0210cffa41be", "mev_capture"],
           ["0xd4b54d0ca6979da05f25895e6e269e678ba00f9e", "boosted_fees"],
           ["0x948b9c2c99718034954110cb61a6e08e107745f9", "boosted_fees"],
-          [VE33_EXTENSION_ADDRESS.toLowerCase(), "ve33"],
         ]);
   return known.get(extension.toLowerCase()) ?? "custom";
 }

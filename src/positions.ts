@@ -2,6 +2,9 @@ import { type Address, getAddress, numberToHex } from "viem";
 import { type Env, getTokens, ServiceError, TOKEN_MULTIPLIER_NOTE } from "./core.js";
 import {
   buildPositionStateReadPlan,
+  isStonxLpExtension,
+  isStonxLpManager,
+  unsupportedStonxLp,
   positionStateQuery,
   type IndexedPosition,
   positionTokenIdentifiers,
@@ -10,12 +13,6 @@ import { canonicalChainId, normalizeChainIdFields } from "./pools.js";
 
 type Fetcher = typeof fetch;
 
-const VE33_POSITIONS_ADDRESS = getAddress(
-  "0xdA38ac72CE7220c4dd7719d114ef94eDadb8f068",
-);
-const ROBINHOOD_STONX_ADDRESS = getAddress(
-  "0x570C5aa79c798E7A418412cC8399ae5bcCe570C5",
-);
 const PAGE_SIZE = 200;
 const MAX_PAGES = 25;
 
@@ -83,9 +80,6 @@ export async function getPosition(
         },
       ];
     }),
-    ...(positionsAddress === VE33_POSITIONS_ADDRESS && chainId === "4663"
-      ? [{ chainId, address: ROBINHOOD_STONX_ADDRESS }]
-      : []),
   ]);
   const tokens = await getTokens(
     env,
@@ -121,7 +115,7 @@ export async function getPosition(
       apr_history:
         "position_history supplies update, collect_fees, and claim_rewards events. For all-time APR, replay current_state_query.aggregate_call at one block after the latest update. For 1d/7d APR, resolve the block at the target timestamp and replay there. Add fees collected or rewards claimed since that point before annualizing against current principal USD value.",
       indexed_vs_onchain:
-        "indexed_position.liquidity and pool_state power the portfolio row and range math. The pending aggregate call powers the detail view and includes uncollected fees or current Ve33 rewards.",
+        "indexed_position.liquidity and pool_state power the portfolio row and range math. The pending aggregate call powers the detail view and includes uncollected fees.",
     },
     sources: {
       indexed_owner_positions:
@@ -157,6 +151,9 @@ export async function getOwnedIndexedPosition(
   const owner = normalizeAddress(input.owner);
   const chainId = canonicalChainId(input.chainId);
   const positionsAddress = normalizeAddress(input.positionsAddress);
+  if (isStonxLpManager(chainId, positionsAddress)) {
+    throw unsupportedStonxLp("positions_address");
+  }
   const tokenId = unsigned(input.tokenId, "token_id");
   const indexedPosition = await findIndexedPosition(
     normalizedBase(env.EKUBO_API_URL),
@@ -202,7 +199,12 @@ async function findIndexedPosition(
         BigInt(position.positions_address) === BigInt(input.positionsAddress) &&
         BigInt(position.id) === input.tokenId,
     );
-    if (found !== undefined) return found;
+    if (found !== undefined) {
+      if (isStonxLpExtension(input.chainId, found.pool_key.extension)) {
+        throw unsupportedStonxLp("positions_address and token_id");
+      }
+      return found;
+    }
 
     const upstreamTotalPages = response.pagination.totalPages;
     if (
