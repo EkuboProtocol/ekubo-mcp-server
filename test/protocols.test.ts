@@ -191,9 +191,6 @@ describe("Per-protocol MCP endpoints", () => {
           protocol.skill === skill.name,
         );
       }
-      expect(uris.includes("ekubo://docs/ve33-workflow")).toBe(
-        protocol.slug === "ekubo",
-      );
       expect(uris.includes("ekubo://docs/lp-position-workflow")).toBe(
         protocol.slug === "ekubo" || protocol.slug === "ekubo-advanced",
       );
@@ -232,7 +229,6 @@ describe("Ekubo core and advanced endpoints", () => {
       "prepare_lp_position_withdraw",
       "prepare_lp_position_earnings_claim",
       "get_liquidity_opportunities",
-      "prepare_ve33_reallocation",
       "prepare_transfers",
       "prepare_wrap_unwrap",
       "prepare_rewards_claim",

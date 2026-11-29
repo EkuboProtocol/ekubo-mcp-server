@@ -6,7 +6,6 @@ import { type Env, prepareSwap, type PrepareSwapIntent } from "../src/core.js";
 import {
   getQuotesWithPlansSchema,
   prepareFixPoolPriceSchema,
-  prepareVe33ReinvestSchema,
 } from "../src/server.js";
 import { swapDeadline } from "../src/swap-deadline.js";
 import { type EvmQuoterQuote, prepareSwapFromQuote } from "../src/yul-router.js";
@@ -214,14 +213,5 @@ describe("swap deadline", () => {
     expect(prepareFixPoolPriceSchema.shape).toHaveProperty(
       "swap_deadline_minutes",
     );
-    expect(
-      prepareVe33ReinvestSchema.safeParse({
-        phase: "claim",
-        chain_id: 1,
-        ve_token: token1,
-        sender,
-        swap_deadline_minutes: 31,
-      }).success,
-    ).toBe(false);
   });
 });

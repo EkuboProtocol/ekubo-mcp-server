@@ -1,10 +1,8 @@
 import { fakeArtifactStore } from "./fake-r2.js";
-import { describe, expect, it } from "bun:test";
-import { decodeFunctionData, multicall3Abi } from "viem";
+import { describe, expect, it, mock } from "bun:test";
 import type { Env } from "../src/core.js";
 import {
   buildPositionStateReadPlan,
-  MULTICALL3_ADDRESS,
 } from "../src/position-state.js";
 import { getPosition } from "../src/positions.js";
 
@@ -20,7 +18,8 @@ const env = {
 } satisfies Env;
 
 const owner = "0xcd87828f4f279d3c5fd7af531370298964b5eaab";
-const positionsAddress = "0xda38ac72ce7220c4dd7719d114ef94edadb8f068";
+const ve33Positions = "0xda38ac72ce7220c4dd7719d114ef94edadb8f068";
+const positionsAddress = "0x02D9876A21AF7545f8632C3af76eC90b5ad4b66D";
 const token0 = "0x570c5aa79c798e7a418412cc8399ae5bcce570c5";
 const token1 = "0x5fc5360d0400a0fd4f2af552add042d716f1d168";
 const ve33 = "0xd18685a514e59b06d59824e16db07e73345d9953";
@@ -37,7 +36,7 @@ const indexedPosition = {
     token1,
     fee: "0x0",
     tick_spacing: "0x400",
-    extension: ve33,
+    extension: "0x0",
     stableswap_params: null,
   },
   bounds: { lower: -88_722_432, upper: 88_722_432 },
@@ -51,80 +50,24 @@ const indexedPosition = {
 };
 
 describe("position interface parity", () => {
-  it("builds one atomic Ve33 refresh, state, and owner eth_call", () => {
-    const plan = buildPositionStateReadPlan(indexedPosition);
-    expect(plan.available).toBe(true);
-    if (!plan.available) throw new Error("expected an EVM read plan");
+  it("does not build pending state reads for STONX Ve33 positions", () => {
+    for (const position of [
+      { ...indexedPosition, positions_address: ve33Positions },
+      { ...indexedPosition, pool_key: { ...indexedPosition.pool_key, extension: BigInt(ve33).toString() } },
+    ]) {
+      expect(buildPositionStateReadPlan(position)).toMatchObject({
+        available: false,
+        reason: "unsupported_stonx_lp",
+      });
+    }
+  });
 
-    expect(plan.state_call.to).toBe(MULTICALL3_ADDRESS);
-    expect(plan.state_call.id).toBe(`ekubo-position-state-${plan.token_id}`);
-    expect(plan.block_parameter).toBe("pending");
-    expect(plan.inner_calls.map((call) => call.purpose)).toEqual([
-      "accumulate_ve33_rewards_in_simulation",
-      "position_state",
-      "current_owner",
-    ]);
-    expect(plan.result_indexes).toMatchObject({
-      position_state: 1,
-      current_owner: 2,
-    });
-    expect(plan.inner_calls.every((call) => !("call_data" in call))).toBe(true);
-    const decodePlan = plan.state_call.decode as Record<string, unknown> & {
-      results: Record<string, unknown>[];
-    };
-    expect(decodePlan).toMatchObject({
-      kind: "multicall3",
-      function_name: "aggregate3",
-      expected_result_count: 3,
-      results: [
-        {
-          index: 0,
-          required_success: true,
-        },
-        {
-          index: 1,
-          decode: {
-            kind: "function_result",
-            function_name: "getPositionRewardsAndLiquidity",
-          },
-        },
-        {
-          index: 2,
-          decode: { kind: "function_result", function_name: "ownerOf" },
-        },
-      ],
-    });
-    expect(Object.keys(decodePlan).sort()).toEqual([
-      "abi",
-      "expected_result_count",
-      "function_name",
-      "kind",
-      "required",
-      "results",
-    ]);
-    expect(decodePlan.results.map((result) => Object.keys(result).sort())).toEqual([
-      ["index", "required_success"],
-      ["decode", "index", "required_success"],
-      ["decode", "index", "required_success"],
-    ]);
-
-    const aggregate = decodeFunctionData({
-      abi: multicall3Abi,
-      data: plan.state_call.data as `0x${string}`,
-    });
-    expect(aggregate.functionName).toBe("aggregate3");
-    const calls = aggregate.args?.[0] as readonly {
-      target: `0x${string}`;
-      allowFailure: boolean;
-      callData: `0x${string}`;
-    }[];
-    expect(calls).toHaveLength(3);
-    expect(calls.every((call) => call.allowFailure === false)).toBe(
-      true,
-    );
-    expect(calls[0]?.callData.slice(0, 10)).toBe("0x3d046327");
-    expect(calls[1]?.callData.slice(0, 10)).toBe("0x1906054d");
-    expect(calls[2]?.callData.slice(0, 10)).toBe("0x6352211e");
+  it("rejects direct STONX Ve33 manager lookup before fetching indexed positions", async () => {
+    const fetcher = mock(() => { throw new Error("unexpected upstream request"); });
+    await expect(getPosition(env, {
+      owner, chainId: "46630", positionsAddress: ve33Positions, tokenId,
+    }, fetcher as unknown as typeof fetch)).rejects.toMatchObject({ code: "unsupported_stonx_lp" });
+    expect(fetcher).not.toHaveBeenCalled();
   });
 
   it("selects the canonical standard v2 and v3 result ABIs", () => {
@@ -208,10 +151,10 @@ describe("position interface parity", () => {
           });
         }
         if (url.includes("/campaigns?")) {
-          return Response.json({ campaigns: [] });
+          return Response.json({ campaigns: [{ chain_id: "4663", rewardToken: token1 }] });
         }
         if (url.includes("/rewards/")) {
-          return Response.json({ rewards: [] });
+          return Response.json({ rewards: [{ amount: "222" }] });
         }
         if (url.includes("/tokens/batch?")) {
           return Response.json([
@@ -246,6 +189,7 @@ describe("position interface parity", () => {
     expect(result.chain_id).toBe("4663");
     expect(result.indexed_position.chain_id).toBe("4663");
     expect(result.position_history.events).toHaveLength(1);
+    expect(result.earned_rewards.rewards).toEqual([{ amount: "222" }]);
     expect(result.tokens.map((token) => token.symbol)).toEqual([
       "STONX",
       "USDG",

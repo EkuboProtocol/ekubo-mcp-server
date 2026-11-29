@@ -3,15 +3,17 @@
 The official agent interface for Ekubo Protocol transactions. This repository
 deploys a stateless, public MCP server on Cloudflare Workers. It discovers
 tokens, compares Ekubo and 0x liquidity for same-chain EVM swaps, prepares and
-tracks Across, LayerZero, and LI.FI any-to-any bridges, and constructs unsigned VeToken calls for ve(3,3)
-vote and fee workflows. It enumerates
+tracks Across, LayerZero, and LI.FI any-to-any bridges, and enumerates
 indexed LP positions by owner, reproduces the interface's indexed/API/USD/RPC
 position-data pipeline, discovers pair-level position candidates, prepares
 unsigned LP deposits, withdrawals, and earnings claims, and exposes exact pool
 state and liquidity data. It prepares interface-equivalent TokenDataFetcher
 reads across each chain's canonical token list for wallet balances and selected
-contract allowances. It also publishes the same ranked boosted-fee, incentive,
-and ve(3,3)-emission liquidity opportunities shown by the interface.
+contract allowances. It also ranks boosted-fee and active-incentive
+liquidity opportunities. STONX staking, voting, voter-fee actions, allocation
+reads, and projected emissions are not exposed by this MCP server. LP
+workflows do not support positions managed by the canonical Ve33 LP manager.
+This does not remove general token discovery or swap routing for STONX.
 It additionally exposes fixed, locally maintained Aave V3, Morpho Vault V2,
 Sky Savings, Lido, Merkl, and Aerodrome deployments with signer-neutral action
 plans, prepares proof-verified Merkl reward claims for campaigns on any
@@ -59,7 +61,7 @@ per-protocol endpoint.
 Ekubo itself is split in two. `/mcp/ekubo` carries the core tools most
 sessions use: tokens, quotes and swaps, pools, LP positions and deposits,
 withdrawals and claims, liquidity opportunities, transfers, wrap/unwrap,
-rewards, and ve(3,3)/STONX. `/mcp/ekubo-advanced` carries the rarely used
+and rewards. `/mcp/ekubo-advanced` carries the rarely used
 operator tools: auctions, TWAMM orders, pool initialization and price fixes,
 oracle capacity, manual boosts, revenue buybacks, approval revocations, and
 pool-key enumeration and derivation. Each one's
@@ -137,56 +139,19 @@ additional upstream fields.
   `provider_quote_id` its quote carried for LayerZero and by the origin
   transaction hash for LI.FI; a bridge is the one plan whose successful origin
   receipt does not mean the user has their funds
-- `prepare_ve33_vote` — compile one active NFT's vote changes and
-  deterministic splits into one multicall that always claims its current pool
-  first; prefer the portfolio workflow below for complete state validation
-- `prepare_ve33_extend` — extend an unvoted token directly, or provide
-  its active pool key to claim pending voter fees atomically before extension
-- `prepare_ve33_stake` — create a new VeToken with an exact token
-  approval; max duration is the default when no duration is supplied
-- `prepare_ve33_split` — construct a split and predict the child token ID
-- `prepare_ve33_claim_fees` — claim one or many VeToken voter-fee balances
-- `prepare_ve33_reinvest` — automatically discover and claim all active
-  fees, construct one exact-input swap per claimed non-stake token, and
-  increase one VeToken or every existing active allocation
-- `prepare_ve33_claim_all_fees` — discover every active vote owned by a
-  sender and prepare one native VeToken claim multicall, including `ownerOf`
-  and `voteState` validation calldata
-- `prepare_ve33_clear_vote` — remove the active vote from one or more
-  VeTokens, claiming each stake's current pool immediately before its
-  `clearVote` in one atomic batch. `current_pool_key` is required per stake:
-  Ve33 discards pending voter fees when a stake's weight goes to zero, and a
-  key that is not that stake's active pool reverts the batch before anything
-  clears. The stake, its lock end, and its ownership are unchanged; the pool
-  loses that weight, and a pool with no vote weight charges a zero extension
-  fee
-- `get_ve33_allocations` — handle “show all my Ekubo STONX allocations”
-  with only the connected wallet address because the production Ve33
-  deployment is the STONX voting system; defaults to Robinhood Chain `4663`
-  and its canonical VeToken, then returns the complete portfolio and
-  `onchain_validation` request, explicitly marked `not_executed` until its
-  `eth_call` is run. An explicit chain and VeToken pair remains available for
-  another deployment such as testnet.
-- `prepare_ve33_reallocation` — resolve target `pool_key_id` values and
-  compile up to 25 basis-point targets into one fee-preserving atomic VeToken
-  multicall. `preserve_existing_locks` apportions each expiry cohort across
-  every target; `compact_max_lock` consolidates and extends stake before
-  creating exactly one voting NFT per target.
 - `get_positions_by_owner` — enumerate indexed position NFTs with their
   pool keys, bounds, liquidity, current pool state, rewards, pagination,
   canonical token USD metadata, and exact pending position-state `eth_call`
 - `get_position` — hydrate one owner position with NFT metadata, history,
   campaigns, earned rewards, token USD prices, and an atomic Multicall3 query
-  for current principal, fees or Ve33 rewards, and ownership
+  for current principal, fees, and ownership
 - `get_position_pool_candidates` — list existing pools for a pair with
   verified exact PoolKeys, v2/v3 Core generation, extension classification,
   token prices, pool statistics, and the correct position manager
-- `get_liquidity_opportunities` — rank the interface's current
-  boosted-fee, active-incentive, and projected STONX-emission opportunities;
-  returns canonical tokens, exact actionable pools or a pair-level candidate
-  lookup, APR components and denominators, freshness, and risk context. The
-  Ve33 emission input is read and decoded by the user's wallet, then passed
-  back for the final interface-equivalent ranking. Starknet incentives remain
+- `get_liquidity_opportunities` — rank current boosted-fee and active-incentive
+  opportunities; returns canonical tokens, exact actionable pools or a pair-level
+  candidate lookup, APR components and denominators, freshness, and risk
+  context. Starknet incentives remain
   visible but are marked discovery-only because the current pool-candidate and
   deposit preparation tools are EVM-specific.
 - `prepare_lp_position_deposit` — prepare a new v3 position mint or add
@@ -199,13 +164,13 @@ additional upstream fields.
   `maybeInitializePool` transaction for an exact v3 PoolKey and initial tick
   when initialization should not be bundled with the first position mint
 - `prepare_lp_position_earnings_claim` — resolve an owned position and
-  prepare collection of standard LP fees or Ve33 LP rewards without removing
+  prepare collection of standard LP fees without removing
   liquidity or touching the NFT, including pending ownership/earnings reads,
   decoded calldata, wallet-policy requirements, and a wallet execution plan
 - `prepare_lp_position_withdraw` — prepare a partial or full position
   withdrawal from an exact liquidity amount, or pass up to 100 withdrawals for
   one atomic wallet-batch-capable plan; each withdrawal automatically collects
-  ordinary fees or Ve33 rewards and includes its own pending validation
+  standard LP fees and includes its own pending validation
 - `get_pool` — resolve an exact chain/core/pool ID to a verified PoolKey,
   decoded config, the latest indexed state snapshot, and a `current_state_query`
   read bundle whose `read_calls_reference` the wallet executes for fresh
@@ -348,8 +313,7 @@ The remaining EVM interface transaction paths also have first-class tools:
 - TWAMM/DCA creation, collection, stop, and virtual-order execution;
 - auction creation, completion/graduation initialization, and creator proceeds;
 - manual boosts, oracle capacity, and ERC-20 revocations;
-- incentive rewards, Recovery Fund claims, and revenue buyback maintenance;
-- VeToken increase-stake, fee-safe merge, and expired withdrawal.
+- incentive rewards, Recovery Fund claims, and revenue buyback maintenance.
 
 Each `prepare_*` result supplies the exact ordered transaction list. The
 wallet validates, signs, and submits it; it does not encode calls, select
@@ -363,7 +327,7 @@ overloads, build multicalls, append approvals, or determine ordering.
   no-proxy protocol workflows, with a
   `references/discovery.md` child resource for official endpoints and reads
 - `ekubo://docs/lp-position-workflow` — interface-equivalent indexed/API/USD/
-  RPC joins, atomic TWAMM/Ve33 read semantics, decoding, and APR inputs
+  RPC joins, atomic TWAMM read semantics, decoding, and APR inputs
 - `ekubo://contracts/evm` — supported chain IDs and contract-resource links
 - `ekubo://contracts/evm/{chain_id}` — address-to-contract map for one chain
 - `ekubo://contracts/evm/{chain_id}/{address}` — the exact deployment metadata
@@ -374,11 +338,6 @@ calldata and complete transaction lists come from first-class preparation
 tools, not from a wallet, agent, or ad hoc `cast` encoding. The client must
 still verify deployed code and
 permissions and simulate the exact calldata before requesting a signature.
-VeToken address resources include function-level warnings for operations that
-fully clear a vote, the fee-preserving compound alternatives, and the
-stake-orphaning risk of `burn`. Ownership handovers, ERC721 approvals and
-transfers, safe transfers, and burns are explicitly outside every safe MCP
-workflow even though the complete ABI resource describes them.
 
 The checked-in snapshot merges the latest `../evm-contracts` GitHub release
 deployment tables with all non-dry-run Foundry broadcasts and current
@@ -502,7 +461,7 @@ rather than the chain's list — a distinction nothing downstream could
 otherwise draw, because the agent never sees an entry to miss.
 
 Position-state plans use one Multicall3 `eth_call` at `pending`. TWAMM virtual
-orders or Ve33 reward accumulation, when required, are simulated immediately
+orders, when required, are simulated immediately
 before the position read in that same call. Splitting them into separate calls
 would discard the simulated state; the aggregate payload is read-only workflow
 data and must never be broadcast. Each query carries a complete declarative
@@ -553,8 +512,7 @@ moves the tick and re-skews the position it was meant to balance.
 
 For an existing position, call `prepare_lp_position_earnings_claim` with
 the connected owner, chain, manager, and token ID from the owner-position list.
-It automatically selects standard fee collection or Ve33 reward claiming. Run
-its pending current-state query with the supplied local decode plan, verify the
+Run its pending current-state query with the supplied local decode plan, verify the
 decoded owner against `expected_owner`, and include the current claim with its
 unchanged execution plan in the wallet MCP handoff. The prepared call does not
 remove liquidity, burn the NFT, or transfer it.
@@ -621,73 +579,6 @@ the Ekubo wallet MCP handoff: that wallet intentionally exposes no arbitrary
 typed-data signing tool. Its preparation result marks the incompatibility and
 requires a separately selected connected wallet with `eth_signTypedData_v4`;
 the resulting execution plan remains compatible with the Ekubo wallet MCP.
-
-For STONX allocation requests, clients should call
-`get_ve33_allocations` with only the connected EVM wallet address as
-`owner`. The public server is unauthenticated and cannot infer what “my” means.
-If the client does not expose a connected address, ask the user for it; do not
-substitute a local keystore, repository account, or machine environment value.
-
-VeToken splitting follows the deployed contract invariants: the source token
-must retain a nonzero stake, its active vote remains with reduced weight, and
-the child token starts unvoted. Vote compilation claims pending fees
-unconditionally before a vote is replaced or cleared, including when the
-claimable amounts are zero. The extension tool exposes only compound
-claim-and-extend methods because extension clears its vote.
-
-Safe vote reorganization is a two-tool workflow. First call
-`get_ve33_allocations`, present its complete allocation and `state_id`,
-and execute `onchain_validation.eth_call` through the user's provider.
-Then pass that exact state ID and target `weight_bps` values to
-`prepare_ve33_reallocation`. The target shares must total 10,000. The
-server resolves each `pool_key_id` from the canonical Ve33 pool directory,
-and supports two explicit strategies. `preserve_existing_locks` apportions
-every lock-end cohort independently so every target has the same expiry mix;
-its final NFT count may exceed the target count. `compact_max_lock` claims and
-max-extends one survivor, fee-safely merges every other active NFT into it,
-then splits exactly one voting NFT per target. Compound merges burn their
-source NFT IDs, which the plan discloses. Every active vote is claimed before
-it is cleared or moved, even when its current claimable amounts are zero.
-Unvoted NFTs are left untouched and direct burn or withdrawal calls remain
-forbidden.
-
-“Update my STONX allocations” is a two-tool workflow. Fetch and validate the
-wallet's complete current allocation as above, then pass its exact `state_id`,
-the user's chosen targets (at most 25, totaling 10,000 bps), and an optional
-strategy to `prepare_ve33_reallocation`. Its default `preserve_existing_locks`
-keeps lock expiries; `compact_max_lock` extends locks and burns merged source
-NFTs and must be the user's explicit choice.
-
-The first-phase claims are also atomic stale-state guards: if an indexed active
-vote now points at another pool or is no longer owned by the sender, its claim
-reverts before any split or vote runs. The client must still verify the returned
-`balanceOf`, `ownerOf`, `stakes`, and `voteState` expectations and simulate the
-exact multicall immediately before signing, because the existing VeToken
-interface has no general on-chain assertion for an exact aggregate stake
-amount.
-
-Fee reinvestment is intentionally phased. A static transaction cannot know the
-exact output of an exact-input swap and therefore cannot safely call
-`increaseStakeAmount` for every resulting unit in the same transaction. The
-claim phase can omit `claims` to discover every active allocation and returns
-the exact balance-snapshot requests. After the claim confirms, pass only the
-claimed deltas to the swap phase; it constructs one exact-input plan per
-non-stake token. Each child swap carries the same inline `jurisdiction`
-object as a `get_quotes_with_plans` option (byte-identical to the plan body's
-`extensions["ekubo.jurisdiction"]`), and the phase result carries their union.
-It is not permission to trade: a nonempty `restricted_jurisdictions` list requires following its
-`execution_notice` before any signature, and `execution_hold: true` on the
-result or any child means the batch must not be signed. After all receipts confirm, refresh the allocation state and
-pass its `state_id` plus the complete measured STONX output to `stake_all`.
-That phase apportions the exact amount across every existing active allocation
-using only `increaseStakeAmount`, preserving votes and fee accounting. Never
-pass a wallet's pre-existing token balance as a claimed-fee delta.
-
-New stakes use max duration by default and do not touch an existing NFT.
-Extending an existing stake remains an explicit operation because it clears
-the current vote. The extension tool requires the active pool key and uses a
-compound claim-and-extend function, so pending fees are claimed before either
-an explicit duration or `max_duration=true` is applied.
 
 ## Configuration
 
@@ -924,10 +815,10 @@ proves nothing; test sequentially, and issue more than the budget now allows.
 Verifying `RATE_LIMITER_TOOLS` does not require spending anything upstream.
 Cost is charged from the tool name before dispatch, so calling an expensive
 tool with arguments that fail schema validation draws its full price and never
-reaches a provider: 16 calls to `prepare_ve33_reinvest` (8 units each)
-crossed the 120-unit budget and returned the `tool_units` rejection with no
-upstream request made. Do not burst-test `RATE_LIMITER_METERED` the same way —
-those calls spend real 0x, Across, LayerZero, and LI.FI credit.
+reaches a provider. For example, 31 invalid calls to `get_tokens` (4 units
+each) exceed the 120-unit budget without making an upstream request. Do not
+burst-test `RATE_LIMITER_METERED` the same way: those calls spend real 0x,
+Across, LayerZero, and LI.FI credit.
 
 Requests are also capped at 262,144 bytes (HTTP 413), 20 JSON-RPC messages, and
 40 tool units (both HTTP 400), so one request cannot carry an unbounded number
@@ -1002,15 +893,15 @@ CI.
 
 ## Deployment
 
-Production deployment is automatic through the Cloudflare Pages Git
+Production deployment is automatic through Cloudflare Workers Builds and its Git
 integration. Merging or pushing a commit to `main` starts the Cloudflare build
 and publishes the resulting deployment; there is no manual release command.
 
 Do not run `wrangler deploy`, `bun run deploy`, or a separate CI deployment
 after pushing. Those bypass the automatic release path and can produce a live
-version that does not correspond to the Cloudflare Pages deployment for
-`main`. The repository's GitHub Actions workflow only installs, type-checks,
-tests, and validates the bundle; Cloudflare Pages owns the deployment itself.
+version that does not correspond to the Cloudflare Workers build for
+`main`. GitHub Actions checks the source and bundle; Cloudflare Workers Builds
+owns the deployment.
 
 After the Cloudflare deployment completes, smoke-test the canonical production
 origin:

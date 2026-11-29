@@ -1,36 +1,13 @@
-import {
-  type Abi,
-  encodeFunctionData,
-  getAddress,
-  numberToHex,
-  type Address,
-} from "viem";
-import {
-  functionResultDecodePlan,
-  readCallsBundle,
-} from "./abi-decode.js";
-import {
-  type Env,
-  getTokens,
-  getVe33Pools,
-  ServiceError,
-} from "./core.js";
+import { getAddress, numberToHex, type Address } from "viem";
+import { type Env, getTokens, ServiceError } from "./core.js";
 import {
   canonicalChainId,
   derivePoolId,
   normalizeChainIdFields,
 } from "./pools.js";
+import { isStonxLpExtension } from "./position-state.js";
 
-export type LiquidityOpportunityType =
-  | "boosted_fees"
-  | "incentive"
-  | "ve33_emissions";
-
-export interface Ve33EmissionStateInput {
-  currentTimestamp: string;
-  currentEmissionRate: string;
-  totalRemainingEmissions: string;
-}
+export type LiquidityOpportunityType = "boosted_fees" | "incentive";
 
 export interface LiquidityOpportunityInput {
   chainId?: string;
@@ -38,7 +15,6 @@ export interface LiquidityOpportunityInput {
   token?: string;
   minApr?: number;
   limit: number;
-  ve33EmissionState?: Ve33EmissionStateInput;
 }
 
 type Fetcher = typeof fetch;
@@ -54,64 +30,6 @@ const PRODUCTION_OPPORTUNITY_CHAIN_IDS = new Set([
 const EVM_OPPORTUNITY_CHAIN_IDS = new Set(["1", "42161", "8453", "4663"]);
 const ROBINHOOD_CHAIN_ID = "4663";
 const ROBINHOOD_TESTNET_CHAIN_ID = "46630";
-const ROBINHOOD_VE33 = getAddress(
-  "0xD18685a514E59b06d59824e16Db07e73345d9953",
-);
-const ROBINHOOD_VE33_DATA_FETCHER = getAddress(
-  "0x61F03754b1c7A7F0E584FD8869c00Ba898ab888d",
-);
-export const ROBINHOOD_STONX = getAddress(
-  "0x570C5aa79c798E7A418412cC8399ae5bcCe570C5",
-);
-const Q32 = 1n << 32n;
-const SECONDS_PER_DAY = 86_400n;
-
-const VE33_DATA_FETCHER_ABI = [
-  {
-    type: "function",
-    name: "getEmissionState",
-    inputs: [],
-    outputs: [
-      {
-        name: "state",
-        type: "tuple",
-        internalType: "struct Ve33EmissionState",
-        components: [
-          { name: "currentTimestamp", type: "uint64", internalType: "uint64" },
-          {
-            name: "currentEmissionRate",
-            type: "uint160",
-            internalType: "uint160",
-          },
-          {
-            name: "totalRemainingEmissions",
-            type: "uint256",
-            internalType: "uint256",
-          },
-          {
-            name: "futureEmissionRateChanges",
-            type: "tuple[]",
-            internalType: "struct Ve33EmissionRateChange[]",
-            components: [
-              { name: "time", type: "uint64", internalType: "uint64" },
-              {
-                name: "emissionRateDelta",
-                type: "int256",
-                internalType: "int256",
-              },
-              {
-                name: "emissionRateAfter",
-                type: "uint160",
-                internalType: "uint160",
-              },
-            ],
-          },
-        ],
-      },
-    ],
-    stateMutability: "view",
-  },
-] as const satisfies Abi;
 
 export async function getLiquidityOpportunities(
   env: Env,
@@ -140,9 +58,8 @@ export async function getLiquidityOpportunities(
   const pairsUrl = apiUrl(base, "/overview/pairs", chainId);
   const boostedUrl = apiUrl(base, "/overview/boosted-fees-pools", chainId);
   const campaignsUrl = apiUrl(base, "/campaigns", chainId);
-  const includesRobinhood = chainId === undefined || chainId === ROBINHOOD_CHAIN_ID;
 
-  const [pairsResponse, boostedResponse, campaignsResponse, ve33Response] =
+  const [pairsResponse, boostedResponse, campaignsResponse] =
     await Promise.all([
       selectedTypes.has("incentive")
         ? fetchJson<JsonRecord>(pairsUrl, fetcher)
@@ -153,19 +70,6 @@ export async function getLiquidityOpportunities(
       selectedTypes.has("incentive")
         ? fetchJson<JsonRecord>(campaignsUrl, fetcher)
         : Promise.resolve({ campaigns: [] }),
-      includesRobinhood &&
-      (selectedTypes.has("ve33_emissions") || selectedTypes.has("incentive"))
-        ? getVe33Pools(
-            env,
-            { chainId: ROBINHOOD_CHAIN_ID, ve33: ROBINHOOD_VE33 },
-            fetcher,
-          )
-        : Promise.resolve({
-            sourceUrl: null,
-            pools: [] as JsonRecord[],
-            totalItems: 0,
-            totalVoteWeight: "0",
-          }),
     ]);
 
   const topPairs = recordArray(pairsResponse, "topPairs", "top pair").filter(
@@ -175,7 +79,7 @@ export async function getLiquidityOpportunities(
     boostedResponse,
     "pools",
     "boosted pool",
-  ).filter((pool) => isIncludedEvmChain(pool.chain_id, chainId));
+  ).filter((pool) => isIncludedBoostedPool(pool, chainId));
   const campaigns = recordArray(
     campaignsResponse,
     "campaigns",
@@ -185,39 +89,9 @@ export async function getLiquidityOpportunities(
       isIncludedChain(campaign.chain_id, chainId) &&
       campaignIsActive(campaign, nowMs),
   );
-  const ve33Pools = ve33Response.pools.map((pool) =>
-    normalizeChainIdFields(pool),
-  );
-  const totalVoteWeight = unsigned(
-    ve33Response.totalVoteWeight ?? "0",
-    "total_vote_weight",
-  );
-  const hasRobinhoodIncentivePair =
-    selectedTypes.has("incentive") &&
-    topPairs.some(
-      (pair) =>
-        chainField(pair) === ROBINHOOD_CHAIN_ID &&
-        campaigns.some(
-          (campaign) =>
-            chainField(campaign) === ROBINHOOD_CHAIN_ID &&
-            campaignContainsPair(campaign, pair),
-        ),
-    );
-  const needsEmissionState =
-    includesRobinhood &&
-    (selectedTypes.has("ve33_emissions") || hasRobinhoodIncentivePair) &&
-    totalVoteWeight > 0n &&
-    ve33Pools.some(
-      (pool) => unsignedField(pool, "pool_total_vote_weight") > 0n,
-    );
-
   const tokenIdentifiers = uniqueTokens([
     ...boostedPools.flatMap((pool) => poolTokens(pool)),
     ...campaigns.flatMap((campaign) => campaignTokens(campaign)),
-    ...ve33Pools.flatMap((pool) => poolTokens(pool)),
-    ...(ve33Pools.length === 0
-      ? []
-      : [{ chainId: ROBINHOOD_CHAIN_ID, address: ROBINHOOD_STONX }]),
   ]);
   const tokens =
     tokenIdentifiers.length === 0
@@ -229,15 +103,6 @@ export async function getLiquidityOpportunities(
       .map((token) => [tokenIdentity(token), normalizeChainIdFields(token)]),
   );
 
-  const emissionState =
-    input.ve33EmissionState === undefined
-      ? undefined
-      : validateEmissionState(input.ve33EmissionState);
-  const projections = projectVe33Emissions(
-    ve33Pools,
-    totalVoteWeight,
-    emissionState?.currentEmissionRate,
-  );
   const opportunities: JsonRecord[] = [];
 
   if (selectedTypes.has("boosted_fees")) {
@@ -276,55 +141,7 @@ export async function getLiquidityOpportunities(
         apr_denominator_usd: denominatorUsd,
         fees_usd_24h: feesUsd24h,
         tokens: { token0, token1 },
-        pool: { ...exactPool, stats: normalizeChainIdFields(pool), boosts },
-        next_step: exactPoolNextStep(exactPool),
-      });
-    }
-  }
-
-  if (selectedTypes.has("ve33_emissions")) {
-    const rewardToken = findToken(
-      tokenMap,
-      ROBINHOOD_CHAIN_ID,
-      ROBINHOOD_STONX,
-    );
-    for (const pool of ve33Pools) {
-      const voteWeight = unsignedField(pool, "pool_total_vote_weight");
-      const projectedAmount = projections.byPool.get(poolIdentity(pool));
-      if (
-        (projectedAmount !== undefined && projectedAmount === 0n) ||
-        (projectedAmount === undefined && voteWeight === 0n)
-      ) {
-        continue;
-      }
-      if (!matchesTokenFilter(pool, tokenFilter)) continue;
-      const chain = chainField(pool);
-      const token0 = findToken(tokenMap, chain, stringField(pool, "token0"));
-      const token1 = findToken(tokenMap, chain, stringField(pool, "token1"));
-      const denominatorUsd = poolAprDenominator(pool, token0, token1);
-      const projectedUsd =
-        projectedAmount === undefined
-          ? null
-          : tokenAmountUsd(projectedAmount.toString(), rewardToken);
-      const apr =
-        projectedUsd === null || denominatorUsd <= 0
-          ? null
-          : (projectedUsd * 365) / denominatorUsd;
-      const exactPool = exactEvmPool(pool, chain);
-      opportunities.push({
-        type: "ve33_emissions",
-        id: `ve33:${chain}:${stringField(pool, "pool_key_id")}`,
-        apr,
-        apr_percent: percent(apr),
-        apr_complete: projectedAmount !== undefined,
-        apr_components: { projected_stonx_emissions_apr: apr },
-        apr_denominator_usd: denominatorUsd,
-        projected_emissions_24h:
-          projectedAmount === undefined ? null : projectedAmount.toString(),
-        projected_emissions_usd_24h: projectedUsd,
-        pool_total_vote_weight: voteWeight.toString(),
-        tokens: { token0, token1, reward: rewardToken },
-        pool: { ...exactPool, stats: normalizeChainIdFields(pool) },
+        pool: { ...exactPool, stats: opportunityStats(pool), boosts },
         next_step: exactPoolNextStep(exactPool),
       });
     }
@@ -357,26 +174,10 @@ export async function getLiquidityOpportunities(
         token0,
         token1,
       );
-      const pairProjection = projections.byPair.get(
-        pairIdentity(chain, token0.address as string, token1.address as string),
-      );
-      const rewardToken = findToken(
-        tokenMap,
-        ROBINHOOD_CHAIN_ID,
-        ROBINHOOD_STONX,
-      );
-      const projectedUsd =
-        chain !== ROBINHOOD_CHAIN_ID
-          ? 0
-          : pairProjection === undefined
-            ? null
-            : tokenAmountUsd(pairProjection.toString(), rewardToken);
       const pairApr =
-        feesUsd24h === null ||
-        denominatorUsd <= 0 ||
-        projectedUsd === null
+        feesUsd24h === null || denominatorUsd <= 0
           ? null
-          : ((feesUsd24h + projectedUsd) * 365) / denominatorUsd;
+          : (feesUsd24h * 365) / denominatorUsd;
       const totalApr = pairApr === null ? incentiveApr : pairApr + incentiveApr;
       opportunities.push({
         type: "incentive",
@@ -384,17 +185,15 @@ export async function getLiquidityOpportunities(
         chain_family: EVM_OPPORTUNITY_CHAIN_IDS.has(chain) ? "evm" : "starknet",
         apr: totalApr,
         apr_percent: percent(totalApr),
-        apr_complete:
-          chain !== ROBINHOOD_CHAIN_ID || pairProjection !== undefined,
+        apr_complete: true,
         apr_components: {
-          pair_fees_and_ve33_emissions_apr: pairApr,
+          pair_fees_apr: pairApr,
           active_incentives_apr: incentiveApr,
-          ve33_emissions_usd_24h: projectedUsd,
         },
         apr_denominator_usd: denominatorUsd,
         fees_usd_24h: feesUsd24h,
         tokens: { token0, token1 },
-        pair: normalizeChainIdFields(pair),
+        pair: opportunityStats(pair),
         active_campaigns: matchingCampaigns,
         next_step: incentiveNextStep(chain, token0, token1),
       });
@@ -407,19 +206,9 @@ export async function getLiquidityOpportunities(
     const apr = opportunity.apr;
     return typeof apr === "number" && apr >= input.minApr;
   });
-  const rankingComplete = !needsEmissionState || emissionState !== undefined;
-  const readRequirement =
-    needsEmissionState && emissionState === undefined
-      ? ve33EmissionStateReadRequirement()
-      : null;
-
   return {
-    status: rankingComplete ? "complete" : "provisional_local_read_required",
-    ranking_complete: rankingComplete,
-    interface_parity:
-      rankingComplete
-        ? "complete"
-        : "Ve33 opportunity APRs and Robinhood incentive pair APRs require the supplied wallet-local emission-state read before ranking is final.",
+    status: "complete",
+    ranking_complete: true,
     evaluated_at: new Date(nowMs).toISOString(),
     filters: {
       chain_id: chainId ?? null,
@@ -430,35 +219,19 @@ export async function getLiquidityOpportunities(
     },
     opportunities: filtered.slice(0, input.limit),
     opportunity_count_before_limit: filtered.length,
-    local_read_requirement: readRequirement,
-    ve33_projection_input:
-      emissionState === undefined
-        ? null
-        : {
-            source: "wallet_locally_decoded_getEmissionState",
-            current_timestamp: emissionState.currentTimestamp.toString(),
-            current_emission_rate: emissionState.currentEmissionRate.toString(),
-            total_remaining_emissions:
-              emissionState.totalRemainingEmissions.toString(),
-            observed_timestamp_iso: timestampIso(emissionState.currentTimestamp),
-            age_seconds:
-              nowMs / 1_000 - Number(emissionState.currentTimestamp),
-          },
     methodology: {
       parity_source:
-        "Ekubo interface useLiquidityOpportunities: boostedFees, incentive, and ve33 opportunity calculations",
+        "Ekubo interface useLiquidityOpportunities: boosted-fee and active campaign calculations, excluding emission projections",
       sorting: "Descending APR; unavailable APR sorts last.",
       apr_units: "APR is a ratio: 1.0 means 100%. apr_percent is APR multiplied by 100.",
       boosted_fees:
         "Annualizes the pool's observed 24-hour fees over the interface APR denominator and includes only pools with a nonzero current donation rate.",
       incentives:
-        "Adds active campaign rewards to pair fees and, on Robinhood Chain, projected pair-level STONX emissions.",
-      ve33_emissions:
-        "Projects 24-hour STONX emissions from current Q32 emission rate and indexed vote weights, then annualizes over the interface APR denominator.",
+        "Adds active campaign rewards to annualized observed pair fees.",
       denominator:
         "Robinhood Chain uses TVL; other chains use quoted depth. Missing token prices make the affected APR unavailable.",
       risk:
-        "These are annualized snapshots, not guaranteed returns. Fees, prices, vote weights, incentives, liquidity concentration, range selection, and impermanent loss can change materially.",
+        "These are annualized snapshots, not guaranteed returns. Fees, prices, incentives, liquidity concentration, range selection, and impermanent loss can change materially.",
     },
     sources: {
       pairs: selectedTypes.has("incentive") ? pairsUrl.toString() : null,
@@ -468,7 +241,6 @@ export async function getLiquidityOpportunities(
       campaigns: selectedTypes.has("incentive")
         ? campaignsUrl.toString()
         : null,
-      ve33_pools: ve33Response.sourceUrl,
       token_metadata: `${base}tokens/batch`,
     },
     cache: {
@@ -477,103 +249,16 @@ export async function getLiquidityOpportunities(
         pairs: 600,
         boosted_fees: 600,
         campaigns: 300,
-        ve33_pools: 30,
       },
     },
   };
 }
 
-export function ve33EmissionStateReadRequirement(
-  resumeTool = "get_liquidity_opportunities",
-  purpose = "Complete the interface-equivalent ve33 emission projection and final opportunity ranking using data decoded on the user's device.",
-) {
-  const data = encodeFunctionData({
-    abi: VE33_DATA_FETCHER_ABI,
-    functionName: "getEmissionState",
-  });
-  const decode = functionResultDecodePlan(
-    VE33_DATA_FETCHER_ABI,
-    "getEmissionState",
-  );
-  return {
-    purpose,
-    status: "not_executed",
-    chain_id: ROBINHOOD_CHAIN_ID,
-    caip2_chain_id: `eip155:${ROBINHOOD_CHAIN_ID}`,
-    contract: {
-      address: ROBINHOOD_VE33_DATA_FETCHER,
-      name: "Ve33DataFetcher",
-      resource_uri: `ekubo://contracts/evm/${ROBINHOOD_CHAIN_ID}/${ROBINHOOD_VE33_DATA_FETCHER}`,
-    },
-    block_parameter: "pending",
-    read_calls: readCallsBundle({
-      chainId: ROBINHOOD_CHAIN_ID,
-      calls: [
-        {
-          id: "ve33-emission-state",
-          to: ROBINHOOD_VE33_DATA_FETCHER,
-          data,
-          decode,
-        },
-      ],
-    }),
-    resume:
-      {
-        tool: resumeTool,
-        preserve_original_arguments: true,
-        arguments: {
-          ve33_emission_state: {
-            current_timestamp:
-              "<wallet_batch_eth_call.results[0].decoded.currentTimestamp>",
-            current_emission_rate:
-              "<wallet_batch_eth_call.results[0].decoded.currentEmissionRate>",
-            total_remaining_emissions:
-              "<wallet_batch_eth_call.results[0].decoded.totalRemainingEmissions>",
-          },
-        },
-      },
-  };
-}
-
-function projectVe33Emissions(
-  pools: JsonRecord[],
-  totalVoteWeight: bigint,
-  currentEmissionRate: bigint | undefined,
-) {
-  const byPool = new Map<string, bigint>();
-  const pairWeights = new Map<string, bigint>();
-  const byPair = new Map<string, bigint>();
-  for (const pool of pools) {
-    const chain = chainField(pool);
-    const weight = unsignedField(pool, "pool_total_vote_weight");
-    const pair = pairIdentity(
-      chain,
-      stringField(pool, "token0"),
-      stringField(pool, "token1"),
-    );
-    pairWeights.set(pair, (pairWeights.get(pair) ?? 0n) + weight);
-    if (currentEmissionRate !== undefined) {
-      byPool.set(
-        poolIdentity(pool),
-        totalVoteWeight === 0n
-          ? 0n
-          : (currentEmissionRate * SECONDS_PER_DAY * weight) /
-              (Q32 * totalVoteWeight),
-      );
-    }
-  }
-  if (currentEmissionRate !== undefined) {
-    for (const [pair, weight] of pairWeights) {
-      byPair.set(
-        pair,
-        totalVoteWeight === 0n
-          ? 0n
-          : (currentEmissionRate * SECONDS_PER_DAY * weight) /
-              (Q32 * totalVoteWeight),
-      );
-    }
-  }
-  return { byPool, byPair };
+function opportunityStats(row: JsonRecord) {
+  // Overview rows include voter fees across multiple time horizons.
+  return normalizeChainIdFields(Object.fromEntries(
+    Object.entries(row).filter(([key]) => !/^(?:ve33_|stonx(?:_|$))/i.test(key)),
+  ));
 }
 
 function exactEvmPool(pool: JsonRecord, chainId: string) {
@@ -750,36 +435,6 @@ function campaignAprs(
   return matches;
 }
 
-export function validateEmissionState(input: Ve33EmissionStateInput) {
-  const state = {
-    currentTimestamp: unsigned(input.currentTimestamp, "current_timestamp"),
-    currentEmissionRate: unsigned(
-      input.currentEmissionRate,
-      "current_emission_rate",
-    ),
-    totalRemainingEmissions: unsigned(
-      input.totalRemainingEmissions,
-      "total_remaining_emissions",
-    ),
-  };
-  if (state.currentTimestamp > (1n << 64n) - 1n) {
-    throw new ServiceError("invalid_input", "current_timestamp exceeds uint64");
-  }
-  if (state.currentEmissionRate > (1n << 160n) - 1n) {
-    throw new ServiceError(
-      "invalid_input",
-      "current_emission_rate exceeds uint160",
-    );
-  }
-  if (state.totalRemainingEmissions > (1n << 256n) - 1n) {
-    throw new ServiceError(
-      "invalid_input",
-      "total_remaining_emissions exceeds uint256",
-    );
-  }
-  return state;
-}
-
 function poolAprDenominator(
   pool: JsonRecord,
   token0: JsonRecord | undefined,
@@ -833,7 +488,7 @@ function usesTvlForApr(chainId: string) {
   );
 }
 
-export function tokenPairUsd(
+function tokenPairUsd(
   amount0: string,
   amount1: string,
   token0: JsonRecord | undefined,
@@ -855,7 +510,7 @@ function tokenPairDepthUsd(
   return (usd0 ?? 0) + (usd1 ?? 0);
 }
 
-export function tokenAmountUsd(
+function tokenAmountUsd(
   amount: unknown,
   token: JsonRecord | undefined,
   missingPriceAsZero = false,
@@ -922,7 +577,7 @@ function uniqueTokens(tokens: { chainId: string; address: string }[]) {
   });
 }
 
-export function findToken(
+function findToken(
   tokenMap: Map<string, JsonRecord>,
   chainId: string,
   address: string,
@@ -930,21 +585,8 @@ export function findToken(
   return tokenMap.get(`${chainId}:${canonicalNumericHex(address)}`);
 }
 
-export function tokenIdentity(token: JsonRecord) {
+function tokenIdentity(token: JsonRecord) {
   return `${chainField(token)}:${canonicalNumericHex(stringField(token, "address"))}`;
-}
-
-function poolIdentity(pool: JsonRecord) {
-  return `${chainField(pool)}:${unsignedField(pool, "pool_id")}`;
-}
-
-function pairIdentity(chainId: string, token0: unknown, token1: unknown) {
-  if (typeof token0 !== "string" || typeof token1 !== "string") {
-    return invalidField("pair token");
-  }
-  const a = BigInt(token0);
-  const b = BigInt(token1);
-  return a < b ? `${chainId}:${a}:${b}` : `${chainId}:${b}:${a}`;
 }
 
 function matchesTokenFilter(poolOrPair: JsonRecord, token: string | undefined) {
@@ -970,20 +612,6 @@ function campaignIsActive(campaign: JsonRecord, nowMs: number) {
   return nowMs >= start && (end === null || nowMs <= end);
 }
 
-function campaignContainsPair(campaign: JsonRecord, pair: JsonRecord) {
-  return recordArray(campaign, "pairs", "campaign pair").some(
-    (campaignPair) =>
-      sameNumericHex(
-        stringField(campaignPair, "token0"),
-        stringField(pair, "token0"),
-      ) &&
-      sameNumericHex(
-        stringField(campaignPair, "token1"),
-        stringField(pair, "token1"),
-      ),
-  );
-}
-
 function isIncludedChain(value: unknown, requested: string | undefined) {
   const chainId = canonicalResponseChainId(value);
   return requested === undefined
@@ -991,11 +619,12 @@ function isIncludedChain(value: unknown, requested: string | undefined) {
     : chainId === requested;
 }
 
-function isIncludedEvmChain(value: unknown, requested: string | undefined) {
-  const chainId = canonicalResponseChainId(value);
+function isIncludedBoostedPool(pool: JsonRecord, requested: string | undefined) {
+  const chainId = chainField(pool);
   return (
     EVM_OPPORTUNITY_CHAIN_IDS.has(chainId) &&
-    (requested === undefined || chainId === requested)
+    (requested === undefined || chainId === requested) &&
+    !isStonxLpExtension(chainId, pool.extension)
   );
 }
 
@@ -1042,13 +671,6 @@ function percent(apr: number | null) {
   return apr === null ? null : apr * 100;
 }
 
-function timestampIso(timestamp: bigint) {
-  const milliseconds = Number(timestamp) * 1_000;
-  return Number.isSafeInteger(milliseconds)
-    ? new Date(milliseconds).toISOString()
-    : null;
-}
-
 function apiUrl(base: string, path: string, chainId: string | undefined) {
   const url = new URL(path, base);
   if (chainId !== undefined) url.searchParams.set("chainId", chainId);
@@ -1059,24 +681,29 @@ async function fetchJson<T>(url: URL, fetcher: Fetcher): Promise<T> {
   const response = await fetcher(url, {
     headers: { accept: "application/json" },
     signal: AbortSignal.timeout(20_000),
-  });
-  let body: unknown;
-  try {
-    body = await response.json();
-  } catch {
+  }).catch((error: unknown) => {
+    if (error instanceof Error && error.name === "TimeoutError") throw error;
     throw new ServiceError(
-      "invalid_upstream_response",
-      `Upstream returned non-JSON content from ${url}`,
+      "upstream_error",
+      `Could not reach the ${url.pathname} data service; retry the same call shortly.`,
     );
-  }
+  });
   if (!response.ok) {
     throw new ServiceError(
       "upstream_error",
-      `${response.status} ${response.statusText} from ${url}`,
-      body,
+      `Upstream returned HTTP ${response.status} for ${url.pathname}; retry the same call shortly.`,
     );
   }
-  return body as T;
+  try {
+    const body: unknown = await response.json();
+    if (isRecord(body)) return body as T;
+  } catch (error) {
+    if (error instanceof Error && error.name === "TimeoutError") throw error;
+  }
+  throw new ServiceError(
+    "invalid_upstream_response",
+    `Upstream did not return a JSON object for ${url.pathname}; retry the same call shortly.`,
+  );
 }
 
 function recordArray(value: JsonRecord, key: string, label: string) {

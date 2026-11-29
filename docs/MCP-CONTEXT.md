@@ -67,8 +67,7 @@ stock-split token's price or amount wrong by the split ratio.
   and `pattern`. Every `artifact_reference` envelope is named rather than
   spelled out: the agent passes it on without reading inside it.
 - **Repeated nested objects are named once.** `catalogSummary()` publishes a
-  schema such as a PoolKey argument, the ve(3,3) emission state or the
-  `jurisdiction` result block as `{ type, description }` with a one-line
+  schema such as a PoolKey argument or the `jurisdiction` result block as `{ type, description }` with a one-line
   description of its fields, wherever it appears. The handler still parses
   the full zod shape.
 - **Server limits are not published.** Bounds no sensible argument reaches
@@ -83,7 +82,7 @@ stock-split token's price or amount wrong by the split ratio.
   reference pass-through rule, where workflows live, and endpoint scope.
   Tool-family workflow lives in that tool's description, or in
   `ekubo://docs/agent-workflow`, `ekubo://docs/lp-position-workflow`,
-  `ekubo://docs/ve33-workflow` and `ekubo://docs/execution-plan`, read on
+  and `ekubo://docs/execution-plan`, read on
   demand.
 - Tool and argument names never change for size: gateways and clients cache
   the catalog by name.

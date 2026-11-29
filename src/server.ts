@@ -80,22 +80,6 @@ import {
   preparePoolInitialization,
 } from "./liquidity.js";
 import {
-  getVe33Allocations,
-  prepareAllVe33FeeClaims,
-  prepareVe33Claim,
-  prepareVe33ClearVote,
-  prepareVe33Extend,
-  prepareVe33IncreaseStake,
-  prepareVe33Merge,
-  prepareVe33Reallocation,
-  prepareVe33Reinvest,
-  prepareVe33Split,
-  prepareVe33Stake,
-  prepareVe33Vote,
-  prepareVe33Withdraw,
-  type Ve33PoolKeyInput,
-} from "./ve33.js";
-import {
   prepareApprovalRevocations,
   prepareExecuteTwammVirtualOrders,
   prepareLpPositionTransfer,
@@ -196,11 +180,6 @@ import {
   prepareTransfers,
 } from "./transfers.js";
 import { classifyAsset, withJurisdiction } from "./token-restrictions.js";
-
-export const ROBINHOOD_STONX_CHAIN_ID = "4663";
-export const ROBINHOOD_STONX_VE_TOKEN = getAddress(
-  "0x9d7008E169D040B6c0140eb92E7cA82B12643497",
-);
 
 function isPositiveBigInt(value: string | number): boolean {
   try {
@@ -468,30 +447,6 @@ const poolAddress = z
   .string()
   .regex(/^0x[0-9a-fA-F]{1,40}$/, "must fit in a 20-byte EVM address");
 
-const poolKeyObjectSchema = z
-  .object({
-    token0: poolAddress,
-    token1: poolAddress,
-    config: bytes32.optional(),
-    fee: uintLikeString.optional(),
-    tick_spacing: z
-      .union([z.number().int().min(0), uintLikeString])
-      .nullable()
-      .optional(),
-    extension: poolAddress.optional(),
-    stableswap_params: stableswapParamsSchema.nullable().optional(),
-  })
-  .refine(
-    (poolKey) =>
-      poolKey.config !== undefined ||
-      (poolKey.fee !== undefined && poolKey.extension !== undefined),
-    "provide config, or provide fee, tick_spacing, and extension",
-  );
-const poolKeySchema = catalogSummary(
-  poolKeyObjectSchema,
-  "PoolKey {token0, token1, config} or {token0, token1, fee, tick_spacing, extension, stableswap_params?}, as read from the pool or vote",
-);
-
 const exactPoolKeySchema = z
   .object({
     token0: poolAddress,
@@ -539,7 +494,7 @@ export const getPositionSchema = z.object({
   ),
   chain_id: chainId,
   positions_address: address.describe(
-    "Ekubo Positions or Ve33Positions manager",
+    "Ekubo Positions manager",
   ),
   token_id: uintLikeString.describe(
     "Position NFT ID",
@@ -706,7 +661,7 @@ export const prepareLpPositionEarningsClaimSchema = z.object({
     "Position owner",
   ),
   positions_address: address.describe(
-    "Positions or Ve33Positions manager",
+    "Positions manager",
   ),
   token_id: uintLikeString.describe(
     "Position NFT ID",
@@ -718,7 +673,7 @@ export const prepareLpPositionEarningsClaimSchema = z.object({
 
 const lpPositionWithdrawalSchema = z.object({
   positions_address: address.describe(
-    "Positions or Ve33Positions manager",
+    "Positions manager",
   ),
   token_id: uintLikeString.describe(
     "Position NFT ID",
@@ -1049,331 +1004,20 @@ export const prepareRevenueBuybacksSchema = z.object({
   roll_tokens: z.array(address).max(200),
 });
 
-const ve33ChainId = chainId.describe(
-  "With ve_token, from get_ve33_allocations (STONX: 4663), not the wallet's chain",
-);
-
-export const prepareVe33IncreaseStakeSchema = z.object({
-  chain_id: ve33ChainId,
-  ve_token: address,
-  sender: address,
-  stake_token: address,
-  ve_id: uintString,
-  amount,
-});
-
-export const prepareVe33MergeSchema = z.object({
-  chain_id: ve33ChainId,
-  ve_token: address,
-  sender: address,
-  destination_ve_id: uintString,
-  destination_pool_key: poolKeySchema.optional(),
-  sources: z
-    .array(
-      z.object({
-        ve_id: uintString,
-        current_pool_key: poolKeySchema.optional(),
-      }),
-    )
-    .min(1)
-    .max(99),
-  resulting_vote: z
-    .object({ pool_key: poolKeySchema, swap_fee: uintString })
-    .nullable()
-    .optional(),
-});
-
-export const prepareVe33WithdrawSchema = z.object({
-  chain_id: ve33ChainId,
-  ve_token: address,
-  sender: address,
-  ve_id: uintString,
-  current_pool_key: poolKeySchema.optional(),
-});
-
-const claimSchema = z.object({
-  ve_id: uintString,
-  pool_key: poolKeySchema,
-});
-
-export const prepareVe33VoteSchema = z.object({
-  chain_id: ve33ChainId,
-  ve_token: address,
-  sender: address,
-  source_ve_id: uintString,
-  source_amount: amount,
-  current_vote: z
-    .object({
-      pool_key_id: z.string().min(1),
-      pool_key: poolKeySchema,
-      swap_fee: uintString.optional(),
-    })
-    .describe(
-      "Required active indexed vote; its pool is claimed unconditionally before any split, clear, or replacement vote",
-    ),
-  allocations: z
-    .array(
-      z.object({
-        pool_key_id: z.string().min(1),
-        pool_key: poolKeySchema,
-        swap_fee: uintString,
-        permille: z.number().int().min(1).max(1_000),
-      }),
-    )
-    .min(1)
-    .max(100),
-  unallocated_permille: z.number().int().min(0).max(1_000),
-  salt_nonce: bytes32.describe(
-    "User-selected nonce used to derive deterministic, replay-detectable split salts",
-  ),
-});
-
-export const prepareVe33ExtendSchema = z
-  .object({
-    chain_id: ve33ChainId,
-    ve_token: address,
-    sender: address,
-    ve_id: uintString,
-    duration_seconds: z.number().int().min(1).max(0xffff_ffff).optional(),
-    max_duration: z.boolean().default(false),
-    current_pool_key: poolKeySchema
-      .optional()
-      .describe(
-        "Active pool key when voted; the MCP claims fees atomically before extension. Omit only for an unvoted VeToken.",
-      ),
-  })
-  .refine(
-    (input) => input.max_duration !== (input.duration_seconds !== undefined),
-    "choose max_duration=true or provide duration_seconds",
-  );
-
-export const prepareVe33SplitSchema = z.object({
-  chain_id: ve33ChainId,
-  ve_token: address,
-  sender: address,
-  ve_id: uintString,
-  amount,
-  salt: bytes32,
-});
-
-export const prepareVe33StakeSchema = z
-  .object({
-    chain_id: ve33ChainId,
-    ve_token: address,
-    sender: address,
-    stake_token: address,
-    amount,
-    salt: bytes32.describe(
-      "User-selected salt for a deterministic, replay-detectable VeToken ID",
-    ),
-    duration_seconds: z.number().int().min(1).max(0xffff_ffff).optional(),
-    max_duration: z
-      .boolean()
-      .optional()
-      .describe(
-        "Defaults to true when duration_seconds is omitted; set false only with an explicit duration_seconds",
-      ),
-  })
-  .superRefine((input, context) => {
-    if (input.duration_seconds === undefined && input.max_duration === false) {
-      context.addIssue({
-        code: "custom",
-        message: "max_duration=false requires duration_seconds",
-      });
-    }
-    if (input.duration_seconds !== undefined && input.max_duration === true) {
-      context.addIssue({
-        code: "custom",
-        message: "choose max_duration=true or duration_seconds, not both",
-      });
-    }
-  });
-
-export const prepareVe33ClaimSchema = z.object({
-  chain_id: ve33ChainId,
-  ve_token: address,
-  sender: address,
-  recipient: address.optional(),
-  claims: z.array(claimSchema).min(1).max(100),
-});
-
-export const prepareVe33ClearVoteSchema = z.object({
-  chain_id: ve33ChainId,
-  ve_token: address,
-  sender: address,
-  recipient: address
-    .optional()
-    .describe("Fee recipient; defaults to sender for claimPoolFeesToSelf"),
-  votes: z
-    .array(
-      z.object({
-        ve_id: uintString,
-        current_pool_key: poolKeySchema.describe(
-          "The pool this stake currently votes for. Required: its fees are claimed immediately before the clear, and a key that is not the stake's active pool reverts the whole batch before anything is cleared.",
-        ),
-      }),
-    )
-    .min(1)
-    .max(100),
-});
-
-export const prepareAllVe33FeeClaimsSchema = z.object({
-  chain_id: ve33ChainId,
-  ve_token: address,
-  sender: address.describe(
-    "Owner whose indexed VeTokens and active votes should be discovered",
-  ),
-  recipient: address
-    .optional()
-    .describe("Fee recipient; defaults to sender for claimPoolFeesToSelf"),
-});
-
-export const getVe33AllocationsSchema = z
-  .object({
-    chain_id: chainId
-      .optional()
-      .describe(
-        "Optional with ve_token; omit both for the production Ekubo STONX deployment",
-      ),
-    ve_token: address
-      .optional()
-      .describe(
-        `Optional with chain_id; omit both for the canonical STONX VeToken ${ROBINHOOD_STONX_VE_TOKEN}`,
-      ),
-    owner: address.describe(
-      "Connected EVM wallet whose complete Ekubo STONX/VeToken allocation should be shown; the server cannot infer 'my', so ask the user when no wallet address is available",
-    ),
-  })
-  .refine(
-    (input) =>
-      (input.chain_id === undefined) === (input.ve_token === undefined),
-    "provide chain_id and ve_token together, or omit both for production STONX",
-  );
-
-export const prepareVe33ReallocationSchema = z.object({
-  chain_id: ve33ChainId,
-  ve_token: address,
-  sender: address.describe(
-    "VeToken owner that will execute the atomic batch",
-  ),
-  current_state_id: bytes32.describe(
-    "Exact state_id returned by get_ve33_allocations; preparation fails if indexed state changed",
-  ),
-  targets: z
-    .array(
-      z.object({
-        pool_key_id: uintString.describe(
-          "Canonical Ekubo Ve33 pool key ID; the server resolves and verifies the full pool key",
-        ),
-        swap_fee: uintString.describe("Selected uint64 swap fee vote"),
-        weight_bps: z
-          .number()
-          .int()
-          .min(1)
-          .max(10_000)
-          .describe("Target share of allocated voting power in basis points"),
-      }),
-    )
-    .min(1)
-    .max(25)
-    .describe(
-      "At most 25 targets. compact_max_lock creates one final voting VeToken per target; preserve_existing_locks may require multiple NFTs per target to keep expiry-cohort decay proportional.",
-    ),
-  salt_nonce: bytes32.describe(
-    "User-selected nonce for deterministic child VeToken IDs created by required splits",
-  ),
-  strategy: z
-    .enum(["preserve_existing_locks", "compact_max_lock"])
-    .optional()
-    .describe(
-      "Defaults to preserve_existing_locks. compact_max_lock explicitly claims fees, consolidates active stake into one surviving NFT, extends it to four years, then creates exactly one voting NFT per target; redundant source NFT IDs are burned.",
-    ),
-});
-
-export const prepareVe33ReinvestSchema = z
-  .object({
-    phase: z.enum(["claim", "swap", "stake", "stake_all"]),
-    chain_id: ve33ChainId,
-    ve_token: address,
-    sender: address,
-    claims: z.array(claimSchema).min(1).max(100).optional(),
-    stake_token: address.optional(),
-    fee_balances: z
-      .array(z.object({ token: address, amount: uintString.describe("Base units") }))
-      .min(1)
-      .max(200)
-      .optional(),
-    slippage_bps: z.number().int().min(0).max(10_000).default(50),
-    swap_deadline_minutes: swapDeadlineMinutes,
-    source: quoteSource.optional(),
-    ve_id: uintString.optional(),
-    amount: uintString.optional().describe("Stake token base units"),
-    current_state_id: bytes32.optional(),
-  })
-  .superRefine((input, context) => {
-    if (
-      input.phase === "swap" &&
-      (input.stake_token === undefined || input.fee_balances === undefined)
-    ) {
-      context.addIssue({
-        code: "custom",
-        message: "swap phase requires stake_token and fee_balances",
-      });
-    }
-    if (input.phase === "swap" && input.source === undefined) {
-      context.addIssue({
-        code: "custom",
-        message: "swap phase requires a quote source",
-      });
-    }
-    if (
-      input.phase === "stake" &&
-      (input.stake_token === undefined ||
-        input.ve_id === undefined ||
-        input.amount === undefined)
-    ) {
-      context.addIssue({
-        code: "custom",
-        message: "stake phase requires stake_token, ve_id, and amount",
-      });
-    }
-    if (
-      input.phase === "stake_all" &&
-      (input.stake_token === undefined ||
-        input.current_state_id === undefined ||
-        input.amount === undefined)
-    ) {
-      context.addIssue({
-        code: "custom",
-        message:
-          "stake_all phase requires stake_token, current_state_id, and amount",
-      });
-    }
-  });
-
-const ve33EmissionStateSchema = catalogSummary(
-  z.object({
-    current_timestamp: uintString,
-    current_emission_rate: uintString,
-    total_remaining_emissions: uintString,
-  }),
-  "{current_timestamp, current_emission_rate, total_remaining_emissions}: decimal strings decoded locally from getEmissionState (rate is Q32) via local_read_requirement; omit on the first call",
-).optional();
-
-export const getLiquidityOpportunitiesSchema = z.object({
+export const getLiquidityOpportunitiesSchema = z.strictObject({
   chain_id: chainId
     .optional()
     .describe(
       "Omit for every chain",
     ),
   types: z
-    .array(z.enum(["boosted_fees", "incentive", "ve33_emissions"]))
+    .array(z.enum(["boosted_fees", "incentive"]))
     .min(1)
-    .max(3)
+    .max(2)
     .refine((types) => new Set(types).size === types.length, {
       message: "types must not contain duplicates",
     })
-    .default(["boosted_fees", "incentive", "ve33_emissions"])
+    .default(["boosted_fees", "incentive"])
     .describe("Defaults to all"),
   token: z
     .string()
@@ -1387,7 +1031,6 @@ export const getLiquidityOpportunitiesSchema = z.object({
     .optional()
     .describe("APR ratio floor; 1.0 = 100%"),
   limit: z.number().int().min(1).max(100).default(25),
-  ve33_emission_state: ve33EmissionStateSchema,
 });
 
 export const getAaveV3MarketsSchema = z.object({
@@ -1849,26 +1492,6 @@ const quotesOutputSchema = z.looseObject({
     )
     .optional(),
 });
-const ve33ReinvestOutputSchema = z
-  .looseObject({
-    phase: z.enum(["claim", "swap", "stake_all", "stake"]).optional(),
-    jurisdiction: quoteJurisdictionSchema.optional(),
-    exact_input_full_balance_swaps: z
-      .array(
-        z.looseObject({
-          jurisdiction: quoteJurisdictionSchema,
-          execution_plan_reference: artifactReferenceSchema.optional(),
-        }),
-      )
-      .optional(),
-  })
-  .refine(
-    (result) =>
-      result.phase !== "swap" ||
-      (result.jurisdiction !== undefined &&
-        result.exact_input_full_balance_swaps !== undefined),
-    "phase=swap must carry jurisdiction and exact_input_full_balance_swaps",
-  );
 const currentStateQueryOutputSchema = z.looseObject({
   current_state_query: z
     .looseObject({
@@ -1893,7 +1516,6 @@ function preparerOutputSchema(name: string) {
   if (name === "prepare_uniswap_reads") {
     return z.looseObject({ read_calls_reference: artifactReferenceSchema });
   }
-  if (name === "prepare_ve33_reinvest") return ve33ReinvestOutputSchema;
   return preparedPlanOutputSchema;
 }
 
@@ -1910,6 +1532,12 @@ export function toolOutputSchema(name: string) {
       return z.looseObject({
         current_state_reads: chainReadBundleListSchema.optional(),
       });
+    case "get_liquidity_opportunities":
+      return z.looseObject({
+        opportunities: z.array(z.looseObject({ type: z.enum(["boosted_fees", "incentive"]) })),
+        opportunity_count_before_limit: z.number().int().nonnegative(),
+        ranking_complete: z.boolean(),
+      });
     case "get_rewards_claims_by_owner":
       return z.looseObject({
         onchain_validation: z
@@ -1917,22 +1545,6 @@ export function toolOutputSchema(name: string) {
             validation_reads: chainReadBundleListSchema.optional(),
           })
           .optional(),
-      });
-    case "get_ve33_allocations":
-      return z.looseObject({
-        onchain_validation: z
-          .looseObject({
-            read_calls_reference: artifactReferenceSchema.optional(),
-          })
-          .optional(),
-      });
-    case "get_liquidity_opportunities":
-      return z.looseObject({
-        local_read_requirement: z
-          .looseObject({
-            read_calls_reference: artifactReferenceSchema.optional(),
-          })
-          .nullish(),
       });
     default:
       return namedOutputSchemas[name];
@@ -2000,76 +1612,6 @@ export const publicToolCatalog = [
     inputSchema: z.toJSONSchema(getValueTransferStatusSchema),
   },
   {
-    name: "prepare_ve33_vote",
-    title: "Prepare one ve(3,3) NFT vote change",
-    description:
-      "Compile one actively voted ve-token into multiple allocations. Unconditionally claims its current pool first, then splits and changes votes in one atomic batch of decodable VeToken steps. Nothing is burned, withdrawn, or transferred: the source keeps a stake and every additional allocation is a newly minted NFT with the same lock end. Prefer the portfolio reallocation workflow for complete state validation.",
-    inputSchema: z.toJSONSchema(prepareVe33VoteSchema),
-  },
-  {
-    name: "prepare_ve33_extend",
-    title: "Prepare a ve-token extension",
-    description:
-      "Prepare a direct extension for an unvoted VeToken or an atomic claim-and-extend call when current_pool_key identifies an active vote, so pending voter fees are preserved. Extending moves the stake to a later end time and clears its vote — that is why the claim is compounded into the same call. A stake's end time only ever moves later, here and everywhere else in Ve33. No NFT is burned and no stake leaves the wallet; re-vote afterwards with prepare_ve33_vote. max_duration=true must be the user's explicit choice.",
-    inputSchema: z.toJSONSchema(prepareVe33ExtendSchema),
-  },
-  {
-    name: "prepare_ve33_stake",
-    title: "Prepare a new ve-token stake",
-    description:
-      "Create a new VeToken stake with an exact stake-token approval. Omitting duration selects the maximum lock; an explicit shorter duration is supported. No existing NFT, vote, fee balance, or ownership is changed.",
-    inputSchema: z.toJSONSchema(prepareVe33StakeSchema),
-  },
-  {
-    name: "prepare_ve33_split",
-    title: "Prepare a ve-token split",
-    description:
-      "Split a source ve-token with an explicit salt and return the deterministic child token ID; the source vote is preserved with reduced weight and the child starts unvoted with the same lock end. Non-destructive: no stake leaves the wallet, no NFT is burned, no vote is cleared, and no fees are discarded.",
-    inputSchema: z.toJSONSchema(prepareVe33SplitSchema),
-  },
-  {
-    name: "prepare_ve33_claim_fees",
-    title: "Prepare ve-token fee claims",
-    description:
-      "Generate one call, or an atomic batch of decodable VeToken steps, claiming voter fees from one or more ve-tokens. Fees only: votes, stake amounts, lock ends, and NFT ownership are unchanged. Execution still requires wallet simulation and authorization.",
-    inputSchema: z.toJSONSchema(prepareVe33ClaimSchema),
-  },
-  {
-    name: "prepare_ve33_reinvest",
-    title: "Prepare ve-token fee reinvestment",
-    description:
-      "Build the safe phased workflow for 'reinvest my fees': automatically claim all active voter fees, prepare one exact-input swap per claimed non-stake token, then increase one VeToken or every existing active allocation without changing ownership or replacing votes. phase=swap returns jurisdiction metadata inline on the result and on every child swap; it is not permission to trade. For a nonempty restricted_jurisdictions list, follow its execution_notice before requesting any signature. Phases run in order after each confirms: claim (omit claims to discover every active allocation; keep the pre-claim balance snapshots), swap with only the exact claimed deltas, never a pre-existing balance, then stake_all with the refreshed state_id and the measured STONX output.",
-    inputSchema: z.toJSONSchema(prepareVe33ReinvestSchema),
-  },
-  {
-    name: "prepare_ve33_claim_all_fees",
-    title: "Prepare all ve-token fee claims",
-    description:
-      "Discover every active vote on VeTokens owned by the sender and generate one atomic batch of decodable VeToken steps claiming all indexed pool fees, with ownerOf and voteState validation calldata. Fees only: votes, stake amounts, lock ends, and NFT ownership are all unchanged.",
-    inputSchema: z.toJSONSchema(prepareAllVe33FeeClaimsSchema),
-  },
-  {
-    name: "prepare_ve33_clear_vote",
-    title: "Prepare ve-token vote clearing",
-    description:
-      "Remove the active vote from one or more ve-tokens, claiming each stake's current pool fees immediately before its clearVote in one atomic batch. Use this instead of raw clearVote calldata: Ve33 discards pending voter fees when a stake's weight goes to zero, and a current_pool_key that is not the stake's active pool reverts the whole batch. Stake amount, lock end and NFT ownership are untouched; the stake stops directing emissions and earning that pool's voter fees. Prefer prepare_ve33_reallocation when votes move to other pools. See ekubo://docs/ve33-workflow.",
-    inputSchema: z.toJSONSchema(prepareVe33ClearVoteSchema),
-  },
-  {
-    name: "get_ve33_allocations",
-    title: "Show Ekubo STONX / ve(3,3) allocations",
-    description:
-      "Use for requests such as 'show all my Ekubo STONX allocations'. The production Ekubo ve(3,3) deployment is the STONX voting system, so pass only owner to select its production chain and canonical VeToken automatically. Returns every pool, selected swap fee, NFT, applied vote weight, totals, state_id, and an onchain_validation request explicitly marked not_executed until the client runs its eth_call. Pass chain_id and ve_token together only for another deployment.",
-    inputSchema: z.toJSONSchema(getVe33AllocationsSchema),
-  },
-  {
-    name: "prepare_ve33_reallocation",
-    title: "Prepare atomic ve(3,3) reallocation",
-    description:
-      "Compile a reviewed current allocation into at most 25 target pool-weight shares as one atomic batch of decodable VeToken steps. The default path only claims, splits, and votes: nothing is burned, no lock is extended, and nothing is withdrawn. The optional compact_max_lock strategy fee-safely consolidates active NFTs, extends the survivor to four years, then creates exactly one voting NFT per target; it burns every merged source NFT and lengthens the lock, and explicitly discloses both. Show the get_ve33_allocations result first and pass its exact state_id; hand the wallet the survivor, every burned source, the extension, and the decoded calls. See ekubo://docs/ve33-workflow.",
-    inputSchema: z.toJSONSchema(prepareVe33ReallocationSchema),
-  },
-  {
     name: "get_positions_by_owner",
     title: "Get Ekubo positions by owner",
     description:
@@ -2115,14 +1657,14 @@ export const publicToolCatalog = [
     name: "get_position",
     title: "Get complete Ekubo position details",
     description:
-      "Hydrate one owner position: pool key, bounds, liquidity, pool state, NFT metadata, history, rewards, token prices, and a pending read of current principal, fees or Ve33 rewards and owner. Pass current_state_query.read_calls_reference as a value to wallet_batch_eth_call in the same code block; current_state_query.state_call_id joins results[].id.",
+      "Hydrate one owner position: pool key, bounds, liquidity, pool state, NFT metadata, history, rewards, token prices, and a pending read of current principal, fees and owner. Pass current_state_query.read_calls_reference as a value to wallet_batch_eth_call in the same code block; current_state_query.state_call_id joins results[].id.",
     inputSchema: z.toJSONSchema(getPositionSchema),
   },
   {
     name: "get_position_pool_candidates",
     title: "Find pools for an LP position",
     description:
-      "List indexed pools eligible for new deposits (excluding retired Ethereum MEVCapture v2.1) for a token pair with verified PoolKeys and pool IDs, Core generation, pool type, extension, 24-hour TVL/volume/fee stats and the right Positions or Ve33Positions manager.",
+      "List indexed pools eligible for new deposits (excluding retired Ethereum MEVCapture v2.1) for a token pair with verified PoolKeys and pool IDs, Core generation, pool type, extension, 24-hour TVL/volume/fee stats and the right Positions manager.",
     inputSchema: z.toJSONSchema(getPositionPoolCandidatesSchema),
   },
   {
@@ -2136,14 +1678,14 @@ export const publicToolCatalog = [
     name: "prepare_lp_position_earnings_claim",
     title: "Prepare an LP fee or reward claim",
     description:
-      "Prepare collection of all accrued fees from an owned standard position or rewards from an owned Ve33 position, keeping its liquidity and NFT. Run its current_state_query first: require every inner call to succeed and the decoded owner to equal expected_owner, and pass the decoded fees or rewards to the wallet with the plan.",
+      "Prepare collection of all accrued fees from an owned standard position, keeping its liquidity and NFT. Run its current_state_query first: require every inner call to succeed and the decoded owner to equal expected_owner, and pass the decoded fees or rewards to the wallet with the plan.",
     inputSchema: z.toJSONSchema(prepareLpPositionEarningsClaimSchema),
   },
   {
     name: "prepare_lp_position_withdraw",
     title: "Prepare one or more LP position withdrawals",
     description:
-      "Prepare partial or full withdrawals from one or more owned positions in one plan, collecting fees or Ve33 rewards and keeping the NFTs. Read each position's current_state_query first and request no more liquidity than it decodes; require every inner call to succeed and owner to equal expected_owner. Hand the wallet every principal and earnings estimate and recipient.",
+      "Prepare partial or full withdrawals from one or more owned positions in one plan, collecting fees and keeping the NFTs. Read each position's current_state_query first and request no more liquidity than it decodes; require every inner call to succeed and owner to equal expected_owner. Hand the wallet every principal and earnings estimate and recipient.",
     inputSchema: z.toJSONSchema(prepareLpPositionWithdrawSchema),
   },
   {
@@ -2266,31 +1808,10 @@ export const publicToolCatalog = [
     inputSchema: z.toJSONSchema(prepareRevenueBuybacksSchema),
   },
   {
-    name: "prepare_ve33_increase_stake",
-    title: "Prepare increasing a ve-token stake",
-    description:
-      "Prepare the exact approval/native value and increaseStakeAmount call while preserving the existing vote and fee accounting. Non-destructive: the vote is resized rather than cleared, no fees are discarded, and no NFT is burned. The added stake takes the NFT's existing lock end, so it cannot be withdrawn before that time.",
-    inputSchema: z.toJSONSchema(prepareVe33IncreaseStakeSchema),
-  },
-  {
-    name: "prepare_ve33_merge",
-    title: "Prepare merging ve-token stakes",
-    description:
-      "Prepare fee-safe merging of one or more source NFTs into a destination, including required claims and the selected resulting vote in one atomic batch of decodable steps. Destructive to the sources: each source's stake moves to the destination, its vote is cleared, and the source NFT is burned, so its fees are claimed first and its ID is reported in the plan. The destination keeps its own lock end, which is why no source may end later than it.",
-    inputSchema: z.toJSONSchema(prepareVe33MergeSchema),
-  },
-  {
-    name: "prepare_ve33_withdraw",
-    title: "Prepare expired ve-token withdrawal",
-    description:
-      "Prepare fee-safe withdrawal of an expired ve-token stake, claiming the active pool first when voted and returning pending owner/stake validation. Ends the position: the stake leaves Ve33 and returns to the owner and the vote is cleared. Only an expired stake can be withdrawn — Ve33 reverts with StakeNotExpired at any earlier time, and there is no early exit or penalty path.",
-    inputSchema: z.toJSONSchema(prepareVe33WithdrawSchema),
-  },
-  {
     name: "get_liquidity_opportunities",
     title: "Find Ekubo liquidity opportunities",
     description:
-      "Return the interface's boosted-fee, incentive and projected ve(3,3)-emission opportunities ranked by APR, with actionable pools or pool-discovery handoffs, freshness and risk context. Call this before asking the user to choose a pair. APR is an annualized snapshot, not guaranteed yield: show its components, denominator, freshness, and range and impermanent-loss risk. If ranking_complete=false, run local_read_requirement through the wallet, decode it locally, and call again with ve33_emission_state.",
+      "Return boosted-fee and active incentive opportunities ranked by APR, with actionable pools or pool-discovery handoffs, freshness and risk context. Call this before asking the user to choose a pair. APR is an annualized snapshot, not guaranteed yield: show its components, denominator, freshness, and range and impermanent-loss risk.",
     inputSchema: z.toJSONSchema(getLiquidityOpportunitiesSchema),
   },
   {
@@ -2945,299 +2466,6 @@ export function createEkuboServer(
   );
 
   server.registerTool(
-    catalogEntry("prepare_ve33_vote").name,
-    {
-      title: catalogEntry("prepare_ve33_vote").title,
-      description: catalogEntry("prepare_ve33_vote").description,
-      inputSchema: prepareVe33VoteSchema,
-      annotations: toolAnnotations("prepare_ve33_vote"),
-      ...(toolOutputSchema("prepare_ve33_vote") === undefined
-        ? {}
-        : { outputSchema: toolOutputSchema("prepare_ve33_vote") }),
-    },
-    async (input) =>
-      toolResult(() =>
-        prepareVe33Vote({
-          chainId: canonicalChainId(input.chain_id),
-          veToken: input.ve_token as Address,
-          sender: input.sender as Address,
-          sourceVeId: input.source_ve_id,
-          sourceAmount: input.source_amount,
-          currentVote: {
-            poolKeyId: input.current_vote.pool_key_id,
-            poolKey: mapPoolKey(input.current_vote.pool_key),
-            swapFee: input.current_vote.swap_fee,
-          },
-          allocations: input.allocations.map((allocation) => ({
-            poolKeyId: allocation.pool_key_id,
-            poolKey: mapPoolKey(allocation.pool_key),
-            swapFee: allocation.swap_fee,
-            permille: allocation.permille,
-          })),
-          unallocatedPermille: input.unallocated_permille,
-          saltNonce: input.salt_nonce as `0x${string}`,
-        }),
-      ),
-  );
-
-  server.registerTool(
-    catalogEntry("prepare_ve33_extend").name,
-    {
-      title: catalogEntry("prepare_ve33_extend").title,
-      description: catalogEntry("prepare_ve33_extend").description,
-      inputSchema: prepareVe33ExtendSchema,
-      annotations: toolAnnotations("prepare_ve33_extend"),
-      ...(toolOutputSchema("prepare_ve33_extend") === undefined
-        ? {}
-        : { outputSchema: toolOutputSchema("prepare_ve33_extend") }),
-    },
-    async (input) =>
-      toolResult(() =>
-        prepareVe33Extend({
-          chainId: canonicalChainId(input.chain_id),
-          veToken: input.ve_token as Address,
-          sender: input.sender as Address,
-          veId: input.ve_id,
-          durationSeconds: input.duration_seconds,
-          maxDuration: input.max_duration,
-          currentPoolKey:
-            input.current_pool_key === undefined
-              ? undefined
-              : mapPoolKey(input.current_pool_key),
-        }),
-      ),
-  );
-
-  server.registerTool(
-    catalogEntry("prepare_ve33_stake").name,
-    {
-      title: catalogEntry("prepare_ve33_stake").title,
-      description: catalogEntry("prepare_ve33_stake").description,
-      inputSchema: prepareVe33StakeSchema,
-      annotations: toolAnnotations("prepare_ve33_stake"),
-      ...(toolOutputSchema("prepare_ve33_stake") === undefined
-        ? {}
-        : { outputSchema: toolOutputSchema("prepare_ve33_stake") }),
-    },
-    async (input) =>
-      toolResult(() =>
-        prepareVe33Stake({
-          chainId: canonicalChainId(input.chain_id),
-          veToken: input.ve_token as Address,
-          sender: input.sender as Address,
-          stakeToken: input.stake_token as Address,
-          amount: input.amount,
-          salt: input.salt as `0x${string}`,
-          durationSeconds: input.duration_seconds,
-          maxDuration:
-            input.max_duration ?? input.duration_seconds === undefined,
-        }),
-      ),
-  );
-
-  server.registerTool(
-    catalogEntry("prepare_ve33_split").name,
-    {
-      title: catalogEntry("prepare_ve33_split").title,
-      description: catalogEntry("prepare_ve33_split").description,
-      inputSchema: prepareVe33SplitSchema,
-      annotations: toolAnnotations("prepare_ve33_split"),
-      ...(toolOutputSchema("prepare_ve33_split") === undefined
-        ? {}
-        : { outputSchema: toolOutputSchema("prepare_ve33_split") }),
-    },
-    async (input) =>
-      toolResult(() =>
-        prepareVe33Split({
-          chainId: canonicalChainId(input.chain_id),
-          veToken: input.ve_token as Address,
-          sender: input.sender as Address,
-          veId: input.ve_id,
-          amount: input.amount,
-          salt: input.salt as `0x${string}`,
-        }),
-      ),
-  );
-
-  server.registerTool(
-    catalogEntry("prepare_ve33_claim_fees").name,
-    {
-      title: catalogEntry("prepare_ve33_claim_fees").title,
-      description: catalogEntry("prepare_ve33_claim_fees").description,
-      inputSchema: prepareVe33ClaimSchema,
-      annotations: toolAnnotations("prepare_ve33_claim_fees"),
-      ...(toolOutputSchema("prepare_ve33_claim_fees") === undefined
-        ? {}
-        : { outputSchema: toolOutputSchema("prepare_ve33_claim_fees") }),
-    },
-    async (input) =>
-      toolResult(() =>
-        prepareVe33Claim({
-          chainId: canonicalChainId(input.chain_id),
-          veToken: input.ve_token as Address,
-          sender: input.sender as Address,
-          recipient: input.recipient as Address | undefined,
-          claims: input.claims.map((claim) => ({
-            veId: claim.ve_id,
-            poolKey: mapPoolKey(claim.pool_key),
-          })),
-        }),
-      ),
-  );
-
-  server.registerTool(
-    catalogEntry("prepare_ve33_reinvest").name,
-    {
-      title: catalogEntry("prepare_ve33_reinvest").title,
-      description: catalogEntry("prepare_ve33_reinvest").description,
-      inputSchema: prepareVe33ReinvestSchema,
-      annotations: toolAnnotations("prepare_ve33_reinvest"),
-      ...(toolOutputSchema("prepare_ve33_reinvest") === undefined
-        ? {}
-        : { outputSchema: toolOutputSchema("prepare_ve33_reinvest") }),
-    },
-    async (input) =>
-      toolResult(() => {
-        const common = {
-          chainId: canonicalChainId(input.chain_id),
-          veToken: input.ve_token as Address,
-          sender: input.sender as Address,
-        };
-        if (input.phase === "claim") {
-          return prepareVe33Reinvest(env, {
-            phase: "claim",
-            ...common,
-            claims: input.claims?.map((claim) => ({
-              veId: claim.ve_id,
-              poolKey: mapPoolKey(claim.pool_key),
-            })),
-          });
-        }
-        if (input.phase === "swap") {
-          return prepareVe33Reinvest(env, {
-            phase: "swap",
-            ...common,
-            stakeToken: input.stake_token as Address,
-            feeBalances: (input.fee_balances ?? []).map((balance) => ({
-              token: balance.token as Address,
-              amount: balance.amount,
-            })),
-            slippageBps: input.slippage_bps,
-            swapDeadlineMinutes: input.swap_deadline_minutes,
-            source: input.source as QuoteSource,
-          });
-        }
-        if (input.phase === "stake_all") {
-          return prepareVe33Reinvest(env, {
-            phase: "stake_all",
-            ...common,
-            stakeToken: input.stake_token as Address,
-            currentStateId: input.current_state_id as `0x${string}`,
-            amount: input.amount as string,
-          });
-        }
-        return prepareVe33Reinvest(env, {
-          phase: "stake",
-          ...common,
-          stakeToken: input.stake_token as Address,
-          veId: input.ve_id as string,
-          amount: input.amount as string,
-        });
-      }),
-  );
-
-  server.registerTool(
-    catalogEntry("prepare_ve33_claim_all_fees").name,
-    {
-      title: catalogEntry("prepare_ve33_claim_all_fees").title,
-      description: catalogEntry("prepare_ve33_claim_all_fees").description,
-      inputSchema: prepareAllVe33FeeClaimsSchema,
-      annotations: toolAnnotations("prepare_ve33_claim_all_fees"),
-      ...(toolOutputSchema("prepare_ve33_claim_all_fees") === undefined
-        ? {}
-        : { outputSchema: toolOutputSchema("prepare_ve33_claim_all_fees") }),
-    },
-    async (input) =>
-      toolResult(() =>
-        prepareAllVe33FeeClaims(env, {
-          chainId: canonicalChainId(input.chain_id),
-          veToken: input.ve_token as Address,
-          sender: input.sender as Address,
-          recipient: input.recipient as Address | undefined,
-        }),
-      ),
-  );
-
-  registerCatalogTool(
-    "prepare_ve33_clear_vote",
-    prepareVe33ClearVoteSchema,
-    (input) =>
-      prepareVe33ClearVote({
-        chainId: canonicalChainId(input.chain_id),
-        veToken: input.ve_token as Address,
-        sender: input.sender as Address,
-        recipient: input.recipient as Address | undefined,
-        votes: input.votes.map((vote) => ({
-          veId: vote.ve_id,
-          currentPoolKey: mapPoolKey(vote.current_pool_key),
-        })),
-      }),
-  );
-
-  server.registerTool(
-    catalogEntry("get_ve33_allocations").name,
-    {
-      title: catalogEntry("get_ve33_allocations").title,
-      description: catalogEntry("get_ve33_allocations").description,
-      inputSchema: getVe33AllocationsSchema,
-      annotations: toolAnnotations("get_ve33_allocations"),
-      ...(toolOutputSchema("get_ve33_allocations") === undefined
-        ? {}
-        : { outputSchema: toolOutputSchema("get_ve33_allocations") }),
-    },
-    async (input) =>
-      toolResult(() =>
-        getVe33Allocations(env, {
-          chainId:
-            input.chain_id === undefined
-              ? ROBINHOOD_STONX_CHAIN_ID
-              : canonicalChainId(input.chain_id),
-          veToken: (input.ve_token ?? ROBINHOOD_STONX_VE_TOKEN) as Address,
-          owner: input.owner as Address,
-        }),
-      ),
-  );
-
-  server.registerTool(
-    catalogEntry("prepare_ve33_reallocation").name,
-    {
-      title: catalogEntry("prepare_ve33_reallocation").title,
-      description: catalogEntry("prepare_ve33_reallocation").description,
-      inputSchema: prepareVe33ReallocationSchema,
-      annotations: toolAnnotations("prepare_ve33_reallocation"),
-      ...(toolOutputSchema("prepare_ve33_reallocation") === undefined
-        ? {}
-        : { outputSchema: toolOutputSchema("prepare_ve33_reallocation") }),
-    },
-    async (input) =>
-      toolResult(() =>
-        prepareVe33Reallocation(env, {
-          chainId: canonicalChainId(input.chain_id),
-          veToken: input.ve_token as Address,
-          sender: input.sender as Address,
-          currentStateId: input.current_state_id as `0x${string}`,
-          targets: input.targets.map((target) => ({
-            poolKeyId: target.pool_key_id,
-            swapFee: target.swap_fee,
-            weightBps: target.weight_bps,
-          })),
-          saltNonce: input.salt_nonce as `0x${string}`,
-          strategy: input.strategy,
-        }),
-      ),
-  );
-
-  server.registerTool(
     catalogEntry("get_positions_by_owner").name,
     {
       title: catalogEntry("get_positions_by_owner").title,
@@ -3741,59 +2969,6 @@ export function createEkuboServer(
     }),
   );
 
-  registerCatalogTool("prepare_ve33_increase_stake", prepareVe33IncreaseStakeSchema, (input) =>
-    prepareVe33IncreaseStake({
-      chainId: canonicalChainId(input.chain_id),
-      veToken: input.ve_token as Address,
-      sender: input.sender as Address,
-      stakeToken: input.stake_token as Address,
-      veId: input.ve_id,
-      amount: input.amount,
-    }),
-  );
-
-  registerCatalogTool("prepare_ve33_merge", prepareVe33MergeSchema, (input) =>
-    prepareVe33Merge({
-      chainId: canonicalChainId(input.chain_id),
-      veToken: input.ve_token as Address,
-      sender: input.sender as Address,
-      destinationVeId: input.destination_ve_id,
-      destinationPoolKey:
-        input.destination_pool_key === undefined
-          ? undefined
-          : mapPoolKey(input.destination_pool_key),
-      sources: input.sources.map((source) => ({
-        veId: source.ve_id,
-        currentPoolKey:
-          source.current_pool_key === undefined
-            ? undefined
-            : mapPoolKey(source.current_pool_key),
-      })),
-      resultingVote:
-        input.resulting_vote === undefined
-          ? undefined
-          : input.resulting_vote === null
-            ? null
-            : {
-                poolKey: mapPoolKey(input.resulting_vote.pool_key),
-                swapFee: input.resulting_vote.swap_fee,
-              },
-    }),
-  );
-
-  registerCatalogTool("prepare_ve33_withdraw", prepareVe33WithdrawSchema, (input) =>
-    prepareVe33Withdraw({
-      chainId: canonicalChainId(input.chain_id),
-      veToken: input.ve_token as Address,
-      sender: input.sender as Address,
-      veId: input.ve_id,
-      currentPoolKey:
-        input.current_pool_key === undefined
-          ? undefined
-          : mapPoolKey(input.current_pool_key),
-    }),
-  );
-
   registerCatalogTool("get_liquidity_opportunities", getLiquidityOpportunitiesSchema, (input) =>
     getLiquidityOpportunities(env, {
       chainId:
@@ -3804,16 +2979,6 @@ export function createEkuboServer(
       token: input.token,
       minApr: input.min_apr,
       limit: input.limit,
-      ve33EmissionState:
-        input.ve33_emission_state === undefined
-          ? undefined
-          : {
-              currentTimestamp: input.ve33_emission_state.current_timestamp,
-              currentEmissionRate:
-                input.ve33_emission_state.current_emission_rate,
-              totalRemainingEmissions:
-                input.ve33_emission_state.total_remaining_emissions,
-            },
     }),
   );
 
@@ -4325,7 +3490,7 @@ export function createEkuboServer(
     "https://prod-api.ekubo.org/openapi.json",
     {
       title: "Ekubo data API OpenAPI",
-      description: "Canonical public token and protocol-data HTTP contract",
+      description: "Token and protocol-data HTTP contract for data supported by Ekubo MCP",
       mimeType: "application/json",
       cacheHint: { ttlMs: 0, cacheScope: "private" },
     },
@@ -4335,26 +3500,6 @@ export function createEkuboServer(
           uri: uri.href,
           mimeType: "application/json",
           text: await fetchDocumentation(uri.href),
-        },
-      ],
-    }),
-  );
-
-  server.registerResource(
-    "ekubo-ve33-workflow",
-    "ekubo://docs/ve33-workflow",
-    {
-      title: "Ekubo ve(3,3) call workflow",
-      description:
-        "STONX allocation lookup plus fee-preserving VeToken vote changes, splits, extensions, claims, and reinvestment",
-      mimeType: "text/markdown",
-    },
-    async (uri) => ({
-      contents: [
-        {
-          uri: uri.href,
-          mimeType: "text/markdown",
-          text: VE33_WORKFLOW,
         },
       ],
     }),
@@ -4408,7 +3553,7 @@ export function createEkuboServer(
     {
       title: "Ekubo EVM contract ABI",
       description:
-        "Deployment metadata and ABI for one exact chain and contract address, including VeToken destructive-action guidance",
+        "Deployment metadata and ABI for one supported contract at an exact chain and address",
       mimeType: "application/json",
     },
     async (uri, variables) => {
@@ -4515,34 +3660,6 @@ function normalizeAddress(value: string): Address {
   return getAddress(numberToHex(BigInt(value), { size: 20 }));
 }
 
-function mapPoolKey(poolKey: {
-  token0: string;
-  token1: string;
-  config?: string;
-  fee?: string;
-  tick_spacing?: number | string | null;
-  extension?: string;
-  stableswap_params?: { center_tick: number; amplification: number } | null;
-}): Ve33PoolKeyInput {
-  return {
-    token0: poolKey.token0 as Address,
-    token1: poolKey.token1 as Address,
-    config: poolKey.config as `0x${string}` | undefined,
-    fee: poolKey.fee,
-    tickSpacing:
-      typeof poolKey.tick_spacing === "string"
-        ? Number(BigInt(poolKey.tick_spacing))
-        : poolKey.tick_spacing,
-    extension: poolKey.extension as Address | undefined,
-    stableswapParams: poolKey.stableswap_params
-      ? {
-          centerTick: poolKey.stableswap_params.center_tick,
-          amplification: poolKey.stableswap_params.amplification,
-        }
-      : poolKey.stableswap_params,
-  };
-}
-
 function mapExactPoolKey(poolKey: {
   token0: string;
   token1: string;
@@ -4592,7 +3709,19 @@ async function fetchDocumentation(url: string): Promise<string> {
       `${response.status} ${response.statusText} from ${url}`,
     );
   }
-  return response.text();
+  // This is the MCP view; the app's canonical API document stays unchanged.
+  const document = await response.json();
+  return JSON.stringify(document, (key, value) => {
+    if (retiredDataKey(key)) return undefined;
+    if (Array.isArray(value) && key === "required") {
+      return value.filter((field) => typeof field !== "string" || !retiredDataKey(field));
+    }
+    return value;
+  });
+}
+
+function retiredDataKey(key: string) {
+  return /^(?:\/(?:ve33|stonx)(?:\/|$)|ve33_|stonx_)/i.test(key);
 }
 
 type InstructionSection = {
@@ -4683,7 +3812,7 @@ const INSTRUCTION_SECTIONS: readonly InstructionSection[] = [
   },
   {
     protocols: null,
-    text: QUOTE_JURISDICTION_NOTICE_V2 + ` Jurisdiction metadata (policy ekubo-token-jurisdictions-v2, with its policy_digest) is returned as jurisdiction on swap quotes and their plans, inline on the prepare_ve33_reinvest phase=swap result and each child swap, and on the results of prepare_twamm_order, prepare_auction_create, prepare_lp_position_deposit, prepare_fix_pool_price, prepare_oracle_capacity_expansion, and prepare_transfers when it sends a Robinhood Stock Token or an unclassified ERC-20. Every asset is listed with its classification and provenance, so an empty restricted_jurisdictions list is explicit rather than missing. On a covered chain an asset that is neither a Robinhood Stock Token nor verified outside that class is classification=unknown, labeled coverage=unknown and execution_hold=true with null restriction lists: the metadata is not authoritative for it, so do not proceed with it until it is classified. Robinhood Stock Token restrictions apply to buying and selling alike. This server only informs: it does not know, infer or check the user's jurisdiction and never refuses on it, and the cloud wallet does not check it either. Before preparing or executing anything that touches an asset with a nonempty or unknown restricted_jurisdictions list, the agent must know the user's jurisdiction, ask the user if it is not already known, never infer it from an IP address, the environment or the wallet, and must not proceed for a user in a listed jurisdiction.`,
+    text: QUOTE_JURISDICTION_NOTICE_V2 + ` Jurisdiction metadata (policy ekubo-token-jurisdictions-v2, with its policy_digest) is returned as jurisdiction on swap quotes and their plans, and on the results of prepare_twamm_order, prepare_auction_create, prepare_lp_position_deposit, prepare_fix_pool_price, prepare_oracle_capacity_expansion, and prepare_transfers when it sends a Robinhood Stock Token or an unclassified ERC-20. Every asset is listed with its classification and provenance, so an empty restricted_jurisdictions list is explicit rather than missing. On a covered chain an asset that is neither a Robinhood Stock Token nor verified outside that class is classification=unknown, labeled coverage=unknown and execution_hold=true with null restriction lists: the metadata is not authoritative for it, so do not proceed with it until it is classified. Robinhood Stock Token restrictions apply to buying and selling alike. This server only informs: it does not know, infer or check the user's jurisdiction and never refuses on it, and the cloud wallet does not check it either. Before preparing or executing anything that touches an asset with a nonempty or unknown restricted_jurisdictions list, the agent must know the user's jurisdiction, ask the user if it is not already known, never infer it from an IP address, the environment or the wallet, and must not proceed for a user in a listed jurisdiction.`,
   },
   {
     protocols: null,
@@ -4693,7 +3822,7 @@ const INSTRUCTION_SECTIONS: readonly InstructionSection[] = [
   },
   {
     protocols: ["ekubo"],
-    text: `Multi-step workflows: ekubo://docs/agent-workflow, ekubo://docs/lp-position-workflow, ekubo://docs/ve33-workflow. Use the connected wallet or ask; do not infer it from the machine, repository, or keystore.`,
+    text: `Multi-step workflows: ekubo://docs/agent-workflow, ekubo://docs/lp-position-workflow. Use the connected wallet or ask; do not infer it from the machine, repository, or keystore.`,
   },
   {
     protocols: ["ekubo-advanced"],
@@ -4808,7 +3937,7 @@ function endpointScopeSection(
     return `Endpoint scope: ${origin}${protocolMcpPath("ekubo")} has the core Ekubo Protocol tools. For auctions, TWAMM orders, pool initialization or price fixes, oracle capacity, manual boosts, revenue buybacks, approval revocations, or pool-key enumeration and derivation, add ${origin}${protocolMcpPath("ekubo-advanced")}; ${rest}`;
   }
   if (only.slug === "ekubo-advanced") {
-    return `Endpoint scope: ${origin}${protocolMcpPath("ekubo-advanced")} has only advanced Ekubo Protocol tools. Token lookup, quotes, pools, LP positions, transfers, rewards and ve(3,3) are on ${origin}${protocolMcpPath("ekubo")}; connect it too. ${rest}`;
+    return `Endpoint scope: ${origin}${protocolMcpPath("ekubo-advanced")} has only advanced Ekubo Protocol tools. Token lookup, quotes, pools, LP positions, transfers and rewards are on ${origin}${protocolMcpPath("ekubo")}; connect it too. ${rest}`;
   }
   return `Endpoint scope: ${origin}${protocolMcpPath(
     only.slug,
@@ -4841,7 +3970,7 @@ For a detail view, call \`get_position\` with the owner, chain, positions manage
 - NFT metadata, including its salt and mint transaction;
 - position history events used for fee/reward APR;
 - active incentive campaigns and indexed earned rewards;
-- pool, reward, and STONX token metadata with \`decimals\`, \`multiplier\` and \`usd_price\`;
+- pool and reward token metadata with \`decimals\`, \`multiplier\` and \`usd_price\`;
 - the pending onchain state query used by the interface.
 
 ## Execute the current-state query
@@ -4866,9 +3995,9 @@ Do not retype \`url\`, \`bytes\` or \`integrity\` from an earlier turn, and do n
 
 ABI decoding and semantic decoding are separate. A semantic codec on an ABI \`bytes\`, \`bytesN\`, or integer output preserves that ABI value and adds the interpreted value. For a custom payload with no ABI envelope, \`kind=semantic_value\` feeds the raw result directly to an allowlisted local codec while the wallet preserves the raw bytes. Codec IDs are platform-neutral; implementation entries explicitly identify npm, package URL, export, version, and integrity when npm is the implementation ecosystem. Treat those entries as compatibility assertions only. Wallet tooling must never install, fetch, dynamically import, or evaluate code named by a remote decode plan.
 
-Standard Positions return \`liquidity, principal0, principal1, fees0, fees1\`. Ve33Positions return \`liquidity, principal0, principal1, rewardAmount\`; ordinary swap fees are zero for that manager. \`ownerOf\` is included in the same aggregate so the caller can reject stale indexed ownership.
+Standard Positions return \`liquidity, principal0, principal1, fees0, fees1\`. \`ownerOf\` is included in the same aggregate so the caller can reject stale indexed ownership.
 
-TWAMM positions prepend \`lockAndExecuteVirtualOrders\`. Ve33 positions prepend \`maybeAccumulateRewards\`. Those are state-changing functions run only inside the read-only EVM simulation. Keep the refresh and state read inside the supplied ordered aggregate: separate eth_calls would discard the simulated refresh before the state read. Never broadcast the Multicall3 payload.
+TWAMM positions prepend \`lockAndExecuteVirtualOrders\`. This state-changing function runs only inside the read-only EVM simulation. Keep the refresh and state read inside the supplied ordered aggregate: separate eth_calls would discard the simulated refresh before the state read. Never broadcast the Multicall3 payload.
 
 ## USD values and historical APR
 
@@ -4876,9 +4005,9 @@ For each raw amount, divide by \`10^token.decimals\`, multiply by the matching \
 
 ${TOKEN_MULTIPLIER_NOTE}
 
-To reproduce all-time APR, find the latest \`update\` event in \`position_history\` and replay \`current_state_query.aggregate_call\` (its to/data are kept inline by \`get_position\` for exactly this purpose) at event block + 1. For 1-day or 7-day APR, resolve the block closest to pending timestamp minus the interval, then replay at that block. Reuse the identical aggregate \`to\` and \`data\`; replace only the executed JSON-RPC block parameter with a hexadecimal block quantity. Decode locally and retain each historical raw result. Add any \`collect_fees\` amounts (or \`claim_rewards\` for Ve33) since the start snapshot, value them using the current token prices as the interface does, divide earnings by current principal USD, and annualize by elapsed seconds. Do not report APR when liquidity changed between snapshots or required price/history data is unavailable.
+To reproduce all-time APR, find the latest \`update\` event in \`position_history\` and replay \`current_state_query.aggregate_call\` (its to/data are kept inline by \`get_position\` for exactly this purpose) at event block + 1. For 1-day or 7-day APR, resolve the block closest to pending timestamp minus the interval, then replay at that block. Reuse the identical aggregate \`to\` and \`data\`; replace only the executed JSON-RPC block parameter with a hexadecimal block quantity. Decode locally and retain each historical raw result. Add any \`collect_fees\` amounts since the start snapshot, value them using the current token prices as the interface does, divide earnings by current principal USD, and annualize by elapsed seconds. Do not report APR when liquidity changed between snapshots or required price/history data is unavailable.
 
-The indexed \`pool_state\` is appropriate for portfolio range math and discovery. The pending contract simulation is authoritative for immediately withdrawable principal, uncollected fees or accumulated Ve33 rewards, and current ownership.
+The indexed \`pool_state\` is appropriate for portfolio range math and discovery. The pending contract simulation is authoritative for immediately withdrawable principal, uncollected fees, and current ownership.
 
 ## Discover and prepare a deposit
 
@@ -4886,9 +4015,9 @@ Call \`get_position_pool_candidates\` with the chain and token pair. It replaces
 
 The server does not recommend a fee for a new pool. Existing pool depth is one optional consideration, not a restriction on creating a new tier. For context, arXiv:2508.08152 finds that when a pair has a liquid CEX market, the LP-optimal fee sits at or slightly below that venue's taker fee, and a higher fee pays off only in volatile conditions. That result does not apply to pairs with no liquid CEX market, such as collateral-backed stablecoins against each other.
 
-Once the user selects a v3 pool configuration, range, maximum token amounts, and slippage, call \`prepare_lp_position_deposit\`. For an indexed pool, provide pool_id. For a new pool, provide the exact pool_key, pool_initialized=false, and initial_tick; the tool derives the ID and emits \`maybeInitializePool\` as its own step before the deployed \`mintAndDeposit\` call, which the wallet executes as one atomic batch. It calculates expected liquidity with shared SDK math, derives a nonzero minimum liquidity, selects Positions or Ve33Positions, and returns exact approvals, initialization/deposit/refund calldata, optional allowance cleanup, owner validation, decoded intent, and \`execution_plan_reference\`.
+Once the user selects a v3 pool configuration, range, maximum token amounts, and slippage, call \`prepare_lp_position_deposit\`. For an indexed pool, provide pool_id. For a new pool, provide the exact pool_key, pool_initialized=false, and initial_tick; the tool derives the ID and emits \`maybeInitializePool\` as its own step before the deployed \`mintAndDeposit\` call, which the wallet executes as one atomic batch. It calculates expected liquidity with shared SDK math, derives a nonzero minimum liquidity, selects Positions, and returns exact approvals, initialization/deposit/refund calldata, optional allowance cleanup, owner validation, decoded intent, and \`execution_plan_reference\`.
 
-When initialization must be its own transaction, call \`prepare_pool_initialization\` with the exact PoolKey and initial tick. It selects Positions or Ve33Positions from the pool extension and returns one complete \`maybeInitializePool\` execution plan. The function is idempotent for an already initialized pool, but the first successful initializer fixes the pool's initial price, so simulate against pending state and verify the tick immediately before submission. Pool initialization does not correct an existing pool's price; use the phased \`prepare_fix_pool_price\` workflow for that.
+When initialization must be its own transaction, call \`prepare_pool_initialization\` with the exact PoolKey and initial tick. It selects Positions from the pool extension and returns one complete \`maybeInitializePool\` execution plan. The function is idempotent for an already initialized pool, but the first successful initializer fixes the pool's initial price, so simulate against pending state and verify the tick immediately before submission. Pool initialization does not correct an existing pool's price; use the phased \`prepare_fix_pool_price\` workflow for that.
 
 If the wallet needs a preliminary swap to acquire one side, use \`get_quotes_with_plans\` and take one option's plan as a separate step. Pass it to the wallet MCP so the wallet simulates it, presents the simulated result, collects authorization or signature, submits it, and returns a successful receipt. Then read the actual resulting balance or balance delta, preserve enough native token for gas, and call the LP preparer with the measured maxima. Do not combine the deposit with an unsettled swap or size it from quoted output alone.
 
@@ -4896,13 +4025,13 @@ Do not encode \`mintAndDeposit\`, \`deposit\`, or \`refundNativeToken\` with Cas
 
 ## Collect fees or claim rewards
 
-Call \`prepare_lp_position_earnings_claim\` with the connected owner wallet, chain, positions manager, and token ID returned by \`get_positions_by_owner\`. Standard v3 Positions use \`collectFees\`; legacy v2 Positions use the explicit \`withdraw\` overload with liquidity zero and \`withFees=true\`; Ve33Positions use \`claimRewards\`. The recipient defaults to the sender and may be supplied explicitly. None of these paths withdraws principal, burns the NFT, or transfers it.
+Call \`prepare_lp_position_earnings_claim\` with the connected owner wallet, chain, positions manager, and token ID returned by \`get_positions_by_owner\`. Standard v3 Positions use \`collectFees\`; legacy v2 Positions use the explicit \`withdraw\` overload with liquidity zero and \`withFees=true\`. The recipient defaults to the sender and may be supplied explicitly. None of these paths withdraws principal, burns the NFT, or transfers it.
 
-Execute the returned \`onchain_validation.current_state_query\` by passing its \`read_calls_reference\` unchanged to \`wallet_batch_eth_call\`; for Ve33 the same stored bundle also reads \`stakeToken\`. Require every inner call to succeed, compare decoded owner with \`expected_owner\`, retain raw bytes, and pass \`fees0/fees1\` for standard positions or \`rewardAmount\` for Ve33 to the wallet with the unchanged \`execution_plan_reference\`. The wallet performs exact simulation, presents the result, collects authorization or signature, and submits. Do not reconstruct or decode calldata with Cast, and do not infer a manager function from an ABI resource.
+Execute the returned \`onchain_validation.current_state_query\` by passing its \`read_calls_reference\` unchanged to \`wallet_batch_eth_call\`. Require every inner call to succeed, compare decoded owner with \`expected_owner\`, retain raw bytes, and pass \`fees0/fees1\` to the wallet with the unchanged \`execution_plan_reference\`. The wallet performs exact simulation, presents the result, collects authorization or signature, and submits. Do not reconstruct or decode calldata with Cast, and do not infer a manager function from an ABI resource.
 
 ## Withdraw liquidity
 
-Execute each position's current-state query and choose an exact positive uint128 liquidity amount, then call \`prepare_lp_position_withdraw\` once with either one position or a withdrawals array for up to 100 positions. The preparer resolves every PoolKey and bounds from the owner index and mirrors the interface: standard v2/v3 withdrawals collect fees, while Ve33 uses \`withdrawAndClaimRewards\`. The wallet may atomically batch unrelated position calls. Compare every requested liquidity with its decoded pending liquidity, not only the informational indexed snapshot.
+Execute each position's current-state query and choose an exact positive uint128 liquidity amount, then call \`prepare_lp_position_withdraw\` once with either one position or a withdrawals array for up to 100 positions. The preparer resolves every PoolKey and bounds from the owner index and mirrors the interface: standard v2/v3 withdrawals collect fees. The wallet may atomically batch unrelated position calls. Compare every requested liquidity with its decoded pending liquidity, not only the informational indexed snapshot.
 
 The returned execution plan contains the complete transaction list. The wallet must not select a function overload, reconstruct calldata, append a separate fee/reward claim, or burn the NFT. Use the locally decoded result to verify the owner equals \`expected_owner\`, sufficient liquidity, principal, and earnings; include the recipient and exact manager call, then pass the complete context and plan to the wallet for simulation and authorization. Discard and rebuild the plan after any position-state change.
 `;
@@ -5055,25 +4184,4 @@ LI.FI (https://li.quest/v1):
 
 MCP callers should use get_quotes_with_plans instead of constructing
 provider URLs themselves.
-`;
-
-const VE33_WORKFLOW = `# Ekubo ve(3,3) call workflow
-
-- For "my Ekubo STONX allocations", call get_ve33_allocations with only the connected wallet address as owner. The production Ve33 deployment is for STONX, so it selects the right chain and the canonical VeToken automatically. If the client does not expose a connected address, ask the user; never infer ownership from a local keystore or environment.
-- The VeToken ERC721 owns the canonical Ve33 stake. The wallet must own or be approved for each ve_id.
-- splitStake must move a positive amount smaller than the source stake. The source keeps its vote with reduced weight; the new child starts unvoted.
-- Replacing or clearing a vote discards pending fee accounting unless fees are claimed first. Every compiler claims each active source unconditionally before that source vote is cleared or moved, including when claimable fees are zero.
-- Extending moves the stake to a new end time and clears its vote. For a voted token, provide current_pool_key so the extension tool uses a compound claim-and-extend method. Omit it only for an unvoted token, where direct extension cannot discard voter fees.
-- Pool keys may use an exact bytes32 config or data-API fields: fee, tick_spacing, extension, and optional stableswap_params.
-- For claim-all, use prepare_ve33_claim_all_fees to discover the owner's indexed active votes and obtain one atomic batch of decodable VeToken steps plus ownerOf/voteState validation calldata. Revalidate those calls through the user's provider before signing.
-- For any vote reorganization, first use get_ve33_allocations and show the complete allocation plus state_id. Pass that exact state_id and target weight_bps values totaling 10,000 to prepare_ve33_reallocation.
-- preserve_existing_locks allocates every distinct expiry cohort proportionally across every target so pool weights decay together; it may require more voting NFTs than target pools and does not guarantee a 25-NFT portfolio.
-- Targets are user-selected through the same state-validated preparation: at most 25 pools, totaling 10,000 weight_bps. prepare_ve33_reallocation defaults to preserve_existing_locks; compact_max_lock is optional and extends locks and burns merged NFTs.
-- compact_max_lock selects one surviving active NFT, claims its fees and extends it to the maximum four-year duration, then fee-safely claims and merges every other active NFT into it, splits once per additional target, and applies exactly one NFT vote per target. Never detach or reorder those calls.
-- Compound merges burn their source NFT IDs after moving the stake. Pass every burned ID, the survivor, the lock extension, final NFT count, decoded calls, and complete plan to the wallet. Unvoted NFTs remain outside the reallocation scope; withdrawals and direct burn calldata remain forbidden.
-- Raw VeToken vote, clearVote, extendStake*, and full-source mergeStakes calls can discard pending voter fees. Prefer the fee-preserving tools or compound claim methods. To remove a vote without moving it elsewhere, use prepare_ve33_clear_vote: it claims each stake's current pool immediately before clearing it, and its required current_pool_key makes a stale key revert the batch instead of silently discarding fees. The stake, its lock end, and its ownership survive a clear; the pool does not keep the weight, and a pool with no remaining vote weight charges a zero extension fee. Never call burn on a stake-bearing NFT; it can orphan the underlying stake. Withdraw only an expired stake, claim its active-pool fees first, and verify the recipient.
-- Reinvestment takes three sequential wallet phases: snapshot balances and automatically claim all active allocations, swap each complete post-claim delta exact-input into the stake token (the swap phase result and each child swap carry jurisdiction metadata inline; it is not permission to trade), then refresh portfolio state and use stake_all to apportion the complete output across every existing active allocation without replacing its vote. Each executable phase is passed to the wallet, which owns simulation and authorization.
-- New stakes default to stakeMaxDuration and affect no existing NFT. Existing lock extension is intentionally explicit because it clears the vote; the extension tool uses a compound fee claim before either max-duration or custom-duration extension.
-- transferOwnership, ownership handover, ERC721 transfer/approval, safe transfer, and burn are forbidden in every first-class workflow.
-- Re-read ownership, stake amount, active vote, fee balances, allowances, and contract code before signing every plan.
 `;

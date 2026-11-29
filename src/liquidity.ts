@@ -35,6 +35,9 @@ import {
 import { decodePoolConfig, derivePoolId, getPool } from "./pools.js";
 import {
   buildPositionStateReadPlan,
+  isStonxLpExtension,
+  isStonxLpManager,
+  unsupportedStonxLp,
   positionStateQuery,
   positionTokenIdentifiers,
 } from "./position-state.js";
@@ -46,16 +49,6 @@ const NATIVE_TOKEN = getAddress("0x0000000000000000000000000000000000000000");
 const V3_CORE_ADDRESS = getAddress(
   "0x00000000000014aA86C5d3c41765bb24e11bd701",
 );
-const VE33_POSITIONS_ADDRESS = getAddress(
-  "0xdA38ac72CE7220c4dd7719d114ef94eDadb8f068",
-);
-const VE33_EXTENSION_ADDRESS = getAddress(
-  "0xD18685a514E59b06d59824e16Db07e73345d9953",
-);
-const ROBINHOOD_STONX_ADDRESS = getAddress(
-  "0x570C5aa79c798E7A418412cC8399ae5bcCe570C5",
-);
-
 const POOL_KEY_COMPONENTS = [
   { name: "token0", type: "address", internalType: "address" },
   { name: "token1", type: "address", internalType: "address" },
@@ -252,51 +245,6 @@ export const POSITIONS_V3_WITHDRAW_ABI = [
   },
 ] as const satisfies Abi;
 
-export const VE33_WITHDRAW_AND_CLAIM_REWARDS_ABI = [
-  {
-    type: "function",
-    name: "withdrawAndClaimRewards",
-    inputs: [
-      { name: "id", type: "uint256", internalType: "uint256" },
-      {
-        name: "poolKey",
-        type: "tuple",
-        internalType: "struct PoolKey",
-        components: POOL_KEY_COMPONENTS,
-      },
-      { name: "tickLower", type: "int32", internalType: "int32" },
-      { name: "tickUpper", type: "int32", internalType: "int32" },
-      { name: "liquidity", type: "uint128", internalType: "uint128" },
-      { name: "recipient", type: "address", internalType: "address" },
-    ],
-    outputs: [
-      ...POSITIONS_V3_COLLECT_FEES_ABI[0].outputs,
-      { name: "rewardAmount", type: "uint256", internalType: "uint256" },
-    ],
-    stateMutability: "payable",
-  },
-] as const satisfies Abi;
-
-const VE33_CLAIM_REWARDS_ABI = [
-  {
-    type: "function",
-    name: "claimRewards",
-    inputs: POSITIONS_V3_COLLECT_FEES_ABI[0].inputs,
-    outputs: [{ name: "amount", type: "uint256", internalType: "uint256" }],
-    stateMutability: "payable",
-  },
-] as const satisfies Abi;
-
-export const STAKE_TOKEN_ABI = [
-  {
-    type: "function",
-    name: "stakeToken",
-    inputs: [],
-    outputs: [{ name: "", type: "address", internalType: "address" }],
-    stateMutability: "view",
-  },
-] as const satisfies Abi;
-
 export function preparePoolInitialization(input: {
   chainId: string;
   sender: string;
@@ -326,10 +274,7 @@ export function preparePoolInitialization(input: {
   const pool = derivePoolId(input.poolKey);
   assertLiquidityExtensionActive(input.chainId, pool.pool_key.config);
   const decodedConfig = decodePoolConfig(pool.pool_key.config);
-  const positionsAddress = positionsAddressForExtension(
-    input.chainId,
-    decodedConfig.extension,
-  );
+  const positionsAddress = positionsV3Address(input.chainId);
   const expectedSqrtRatio = toSqrtRatio(input.initialTick, "evm");
   const data = encodeFunctionData({
     abi: POSITIONS_DEPOSIT_ABI,
@@ -383,10 +328,7 @@ export function preparePoolInitialization(input: {
     },
     positions_manager: {
       address: positionsAddress,
-      contract:
-        positionsAddress === VE33_POSITIONS_ADDRESS
-          ? "Ve33Positions"
-          : "Positions",
+      contract: "Positions",
       resource_uri: `ekubo://contracts/evm/${input.chainId}/${positionsAddress}`,
     },
     execution_plan: executionPlan({
@@ -406,9 +348,11 @@ export function preparePoolInitialization(input: {
 }
 
 function assertLiquidityExtensionActive(chainId: string, config: Hex) {
-  if (
-    isRetiredLiquidityExtension(chainId, decodePoolConfig(config).extension)
-  ) {
+  const { extension } = decodePoolConfig(config);
+  if (isStonxLpExtension(chainId, extension)) {
+    throw unsupportedStonxLp("pool_key.config");
+  }
+  if (isRetiredLiquidityExtension(chainId, extension)) {
     throw new ServiceError(
       "retired_extension",
       "pool_key.config uses retired Ethereum MEVCapture v2.1. Choose an ordinary or MEVCapture v1 pool for initialization or deposits; existing positions remain readable, collectible and withdrawable.",
@@ -629,10 +573,7 @@ export async function prepareLpPositionDeposit(
     );
   }
 
-  const positionsAddress = positionsAddressForExtension(
-    input.chainId,
-    decodedConfig.extension,
-  );
+  const positionsAddress = positionsV3Address(input.chainId);
   const poolKey = pool.pool_key;
   const depositCall =
     input.mode === "mint_new"
@@ -845,10 +786,7 @@ export async function prepareLpPositionDeposit(
     tokens,
     positions_manager: {
       address: positionsAddress,
-      contract:
-        positionsAddress === VE33_POSITIONS_ADDRESS
-          ? "Ve33Positions"
-          : "Positions",
+      contract: "Positions",
       resource_uri: `ekubo://contracts/evm/${input.chainId}/${positionsAddress}`,
     },
     liquidity_protection: {
@@ -894,12 +832,6 @@ export async function prepareLpPositionDeposit(
   };
 }
 
-function positionsAddressForExtension(chainId: string, extension: string) {
-  return normalizeAddress(extension) === VE33_EXTENSION_ADDRESS
-    ? VE33_POSITIONS_ADDRESS
-    : positionsV3Address(chainId);
-}
-
 export async function prepareLpPositionEarningsClaim(
   env: Env,
   input: {
@@ -934,70 +866,28 @@ export async function prepareLpPositionEarningsClaim(
       currentStateQuery,
     );
   }
-  const stakeTokenReadData = encodeFunctionData({
-    abi: STAKE_TOKEN_ABI,
-    functionName: "stakeToken",
-  });
-
   const { manager_version: managerVersion, pool_key: poolKey } =
     currentStateQuery;
   const bounds = currentStateQuery.bounds;
   const tokenId = owned.tokenId;
-  let action: "collect_fees" | "claim_rewards";
-  let implementationFunction: "collectFees" | "withdraw" | "claimRewards";
+  const action = "collect_fees";
+  let implementationFunction: "collectFees" | "withdraw";
   let transactionData: Hex;
-  let decodedArguments: Record<string, unknown>;
-  let transactionResultFields: readonly { name: string; type: string }[];
 
   if (managerVersion === "positions_v2") {
-    action = "collect_fees";
     implementationFunction = "withdraw";
-    decodedArguments = {
-      token_id: tokenId.toString(),
-      pool_key: poolKey,
-      bounds,
-      liquidity: "0",
-      recipient,
-      with_fees: true,
-    };
     transactionData = encodeFunctionData({
       abi: POSITIONS_V2_WITHDRAW_ABI,
       functionName: "withdraw",
       args: [tokenId, poolKey, bounds, 0n, recipient, true],
     });
-    transactionResultFields = POSITIONS_V2_WITHDRAW_ABI[0].outputs;
-  } else if (managerVersion === "ve33_positions_v3") {
-    action = "claim_rewards";
-    implementationFunction = "claimRewards";
-    decodedArguments = {
-      token_id: tokenId.toString(),
-      pool_key: poolKey,
-      tick_lower: bounds.lower,
-      tick_upper: bounds.upper,
-      recipient,
-    };
-    transactionData = encodeFunctionData({
-      abi: VE33_CLAIM_REWARDS_ABI,
-      functionName: "claimRewards",
-      args: [tokenId, poolKey, bounds.lower, bounds.upper, recipient],
-    });
-    transactionResultFields = VE33_CLAIM_REWARDS_ABI[0].outputs;
   } else {
-    action = "collect_fees";
     implementationFunction = "collectFees";
-    decodedArguments = {
-      token_id: tokenId.toString(),
-      pool_key: poolKey,
-      tick_lower: bounds.lower,
-      tick_upper: bounds.upper,
-      recipient,
-    };
     transactionData = encodeFunctionData({
       abi: POSITIONS_V3_COLLECT_FEES_ABI,
       functionName: "collectFees",
       args: [tokenId, poolKey, bounds.lower, bounds.upper, recipient],
     });
-    transactionResultFields = POSITIONS_V3_COLLECT_FEES_ABI[0].outputs;
   }
 
   const transaction: PreparedTransaction = {
@@ -1006,12 +896,7 @@ export async function prepareLpPositionEarningsClaim(
     data: transactionData,
     value: "0",
   };
-  const tokenIdentifiers = [
-    ...positionTokenIdentifiers(owned.indexedPosition),
-    ...(managerVersion === "ve33_positions_v3" && owned.chainId === "4663"
-      ? [{ chainId: owned.chainId, address: ROBINHOOD_STONX_ADDRESS }]
-      : []),
-  ];
+  const tokenIdentifiers = positionTokenIdentifiers(owned.indexedPosition);
   const tokens = await getTokens(env, { tokens: tokenIdentifiers }, fetcher);
   const identity = {
     action,
@@ -1027,10 +912,7 @@ export async function prepareLpPositionEarningsClaim(
 
   return {
     schema_version: "1",
-    action:
-      action === "collect_fees"
-        ? "ekubo_collect_lp_position_fees"
-        : "ekubo_claim_lp_position_rewards",
+    action: "ekubo_collect_lp_position_fees",
     plan_id: keccak256(stringToHex(JSON.stringify(identity))),
     execution_plan_ready: true,
     agent_confirmation_required: false,
@@ -1058,50 +940,15 @@ export async function prepareLpPositionEarningsClaim(
     }),
     onchain_validation: {
       status: "not_executed",
-      current_state_query: (() => {
-        const { state_call, semantics, ...stateRest } = currentStateQuery;
-        return {
-          ...stateRest,
-          state_call_id: state_call.id,
-          read_calls: readCallsBundle({
-            chainId: owned.chainId,
-            calls:
-              managerVersion === "ve33_positions_v3"
-                ? [
-                    state_call,
-                    functionReadCall({
-                      id: `ekubo-stake-token-${owned.positionsAddress}`,
-                      to: owned.positionsAddress,
-                      data: stakeTokenReadData,
-                      abi: STAKE_TOKEN_ABI,
-                      functionName: "stakeToken",
-                    }),
-                  ]
-                : [state_call],
-          }),
-          semantics,
-        };
-      })(),
-      claimable_result_fields:
-        managerVersion === "ve33_positions_v3"
-          ? ["rewardAmount"]
-          : ["fees0", "fees1"],
+      current_state_query: positionStateQuery(currentStateQuery),
+      claimable_result_fields: ["fees0", "fees1"],
       instruction:
         "Pass current_state_query.read_calls_reference unchanged as wallet_batch_eth_call's reference argument. Require every inner call to succeed, compare decoded owner with expected_owner locally, retain the raw result, and pass the decoded claimable amount with the plan to the wallet. Then have the wallet simulate the exact execution transaction immediately before authorization and submission.",
     },
-    reward_token:
-      managerVersion === "ve33_positions_v3"
-        ? {
-            known_address:
-              owned.chainId === "4663" ? ROBINHOOD_STONX_ADDRESS : null,
-            decode_as: "address",
-            call_id: `ekubo-stake-token-${owned.positionsAddress}`,
-            note: "Decoded from the stakeToken call inside current_state_query's stored read bundle.",
-          }
-        : null,
+    reward_token: null,
     wallet_handoff: {
       instruction:
-        "Pass the current decoded fees or rewards and the complete plan to the wallet's simulation and authorization flow. Do not ask for separate agent-level confirmation.",
+        "Pass the current decoded fees and the complete plan to the wallet's simulation and authorization flow. Do not ask for separate agent-level confirmation.",
       calldata_complete:
         "All calldata is complete. Pass the execution_plan_reference envelope unchanged as the wallet's reference argument; do not reconstruct it with Cast or another encoder.",
     },
@@ -1138,7 +985,11 @@ export async function prepareLpPositionWithdraw(
   const sender = normalizeAddress(input.sender);
   const positionIds = new Set<string>();
   for (const withdrawal of input.withdrawals) {
-    const id = `${normalizeAddress(withdrawal.positionsAddress)}:${unsigned(withdrawal.tokenId, "token_id")}`;
+    const positionsAddress = normalizeAddress(withdrawal.positionsAddress);
+    if (isStonxLpManager(input.chainId, positionsAddress)) {
+      throw unsupportedStonxLp("withdrawals[].positions_address");
+    }
+    const id = `${positionsAddress}:${unsigned(withdrawal.tokenId, "token_id")}`;
     if (positionIds.has(id)) {
       throw new ServiceError(
         "duplicate_withdrawal",
@@ -1236,7 +1087,7 @@ async function prepareSingleLpPositionWithdraw(
   if (liquidity === 0n) {
     throw new ServiceError(
       "invalid_liquidity",
-      "Withdrawal liquidity must be positive; use prepare_lp_position_earnings_claim for a fees- or rewards-only action",
+      "Withdrawal liquidity must be positive; use prepare_lp_position_earnings_claim for fee collection",
     );
   }
   const owned = await getOwnedIndexedPosition(
@@ -1265,61 +1116,16 @@ async function prepareSingleLpPositionWithdraw(
     currentStateQuery;
   const bounds = currentStateQuery.bounds;
   const tokenId = owned.tokenId;
-  let implementationFunction: "withdraw" | "withdrawAndClaimRewards";
+  const implementationFunction = "withdraw";
   let transactionData: Hex;
-  let decodedArguments: Record<string, unknown>;
-  let transactionResultFields: readonly { name: string; type: string }[];
 
   if (managerVersion === "positions_v2") {
-    implementationFunction = "withdraw";
-    decodedArguments = {
-      token_id: tokenId.toString(),
-      pool_key: poolKey,
-      bounds,
-      liquidity: liquidity.toString(),
-      recipient,
-      with_fees: true,
-    };
     transactionData = encodeFunctionData({
       abi: POSITIONS_V2_WITHDRAW_ABI,
       functionName: "withdraw",
       args: [tokenId, poolKey, bounds, liquidity, recipient, true],
     });
-    transactionResultFields = POSITIONS_V2_WITHDRAW_ABI[0].outputs;
-  } else if (managerVersion === "ve33_positions_v3") {
-    implementationFunction = "withdrawAndClaimRewards";
-    decodedArguments = {
-      token_id: tokenId.toString(),
-      pool_key: poolKey,
-      tick_lower: bounds.lower,
-      tick_upper: bounds.upper,
-      liquidity: liquidity.toString(),
-      recipient,
-    };
-    transactionData = encodeFunctionData({
-      abi: VE33_WITHDRAW_AND_CLAIM_REWARDS_ABI,
-      functionName: "withdrawAndClaimRewards",
-      args: [
-        tokenId,
-        poolKey,
-        bounds.lower,
-        bounds.upper,
-        liquidity,
-        recipient,
-      ],
-    });
-    transactionResultFields = VE33_WITHDRAW_AND_CLAIM_REWARDS_ABI[0].outputs;
   } else {
-    implementationFunction = "withdraw";
-    decodedArguments = {
-      token_id: tokenId.toString(),
-      pool_key: poolKey,
-      tick_lower: bounds.lower,
-      tick_upper: bounds.upper,
-      liquidity: liquidity.toString(),
-      recipient,
-      with_fees: true,
-    };
     transactionData = encodeFunctionData({
       abi: POSITIONS_V3_WITHDRAW_ABI,
       functionName: "withdraw",
@@ -1333,7 +1139,6 @@ async function prepareSingleLpPositionWithdraw(
         true,
       ],
     });
-    transactionResultFields = POSITIONS_V3_WITHDRAW_ABI[0].outputs;
   }
 
   const transaction: PreparedTransaction = {
@@ -1345,12 +1150,7 @@ async function prepareSingleLpPositionWithdraw(
   const indexedLiquidity = exactIndexedLiquidity(
     owned.indexedPosition.liquidity,
   );
-  const tokenIdentifiers = [
-    ...positionTokenIdentifiers(owned.indexedPosition),
-    ...(managerVersion === "ve33_positions_v3" && owned.chainId === "4663"
-      ? [{ chainId: owned.chainId, address: ROBINHOOD_STONX_ADDRESS }]
-      : []),
-  ];
+  const tokenIdentifiers = positionTokenIdentifiers(owned.indexedPosition);
   const tokens = await getTokens(env, { tokens: tokenIdentifiers }, fetcher);
   const identity = {
     action: "withdraw_liquidity",
@@ -1390,15 +1190,15 @@ async function prepareSingleLpPositionWithdraw(
           : ((liquidity * 10_000n) / indexedLiquidity).toString(),
       full_withdrawal_by_indexed_snapshot:
         indexedLiquidity === null ? null : liquidity === indexedLiquidity,
-      collects_fees: managerVersion !== "ve33_positions_v3",
-      claims_ve33_rewards: managerVersion === "ve33_positions_v3",
+      collects_fees: true,
+      claims_ve33_rewards: false,
       burns_or_transfers_nft: false,
       note: "The indexed liquidity comparison is informational. The pending current-state query and exact wallet simulation are authoritative.",
     },
     output_protection: {
       contract_minimum_amounts_supported: false,
       principal_estimate:
-        "After decoding the pending current-state query, multiply principal0 and principal1 by requested_liquidity / decoded current liquidity. Standard fees0/fees1 or the Ve33 rewardAmount are collected in full by this withdrawal.",
+        "After decoding the pending current-state query, multiply principal0 and principal1 by requested_liquidity / decoded current liquidity. Standard fees0/fees1 are collected in full by this withdrawal.",
       requirement:
         "Because the manager withdrawal methods have no minimum-token-output arguments, pass the pending estimate to the wallet and simulate the exact transaction immediately before wallet authorization and submission.",
     },
@@ -1419,7 +1219,7 @@ async function prepareSingleLpPositionWithdraw(
       current_state_query: positionStateQuery(currentStateQuery),
       required_current_liquidity_at_least: liquidity.toString(),
       instruction:
-        "Pass current_state_query.read_calls_reference unchanged as wallet_batch_eth_call's reference argument. Require every inner call to succeed, compare decoded owner with expected_owner locally, and require decoded liquidity at least requested_liquidity. Retain the raw result, pass current principal plus fees or Ve33 rewards to the wallet with the plan, simulate the exact withdrawal immediately before authorization and submission, and discard the plan if any value changed.",
+        "Pass current_state_query.read_calls_reference unchanged as wallet_batch_eth_call's reference argument. Require every inner call to succeed, compare decoded owner with expected_owner locally, and require decoded liquidity at least requested_liquidity. Retain the raw result, pass current principal plus fees to the wallet with the plan, simulate the exact withdrawal immediately before authorization and submission, and discard the plan if any value changed.",
     },
     wallet_handoff: {
       instruction:

@@ -2,27 +2,12 @@ import { uniswapTools } from "../src/uniswap/tools.js";
 import { fakeArtifactStore } from "./fake-r2.js";
 import { describe, expect, it } from "bun:test";
 import { keccak256, stringToHex } from "viem";
-import {
-  planStepKinds,
-  planTargets,
-  planTotalValue,
-  planTransactions,
-  planValues,
-} from "./plan-helpers.js";
 import worker from "../src/index.js";
 import {
   getTokensSchema,
-  getVe33AllocationsSchema,
-  prepareVe33ExtendSchema,
-  prepareVe33ReinvestSchema,
-  prepareVe33ReallocationSchema,
-  prepareVe33StakeSchema,
-  prepareVe33VoteSchema,
   prepareSwapSchema,
   bundledToolCatalog,
   publicToolCatalog,
-  ROBINHOOD_STONX_CHAIN_ID,
-  ROBINHOOD_STONX_VE_TOKEN,
   listTokensSchema,
 } from "../src/server.js";
 import { storeArtifact } from "../src/artifact-store.js";
@@ -150,7 +135,6 @@ describe("Worker discovery", () => {
       };
     };
     expect(metadata.mcp_endpoint).toBe("https://mcp.ekubo.org/mcp");
-    expect(metadata.description).toContain("STONX allocation");
     expect(metadata.description).toContain("non-custodial");
     expect(metadata.description).not.toContain("read-only agent tools");
     expect(metadata.version).toBe(MCP_SERVER_VERSION);
@@ -255,16 +239,6 @@ describe("Worker discovery", () => {
       "get_tokens",
       "get_quotes_with_plans",
       "get_value_transfer_status",
-      "prepare_ve33_vote",
-      "prepare_ve33_extend",
-      "prepare_ve33_stake",
-      "prepare_ve33_split",
-      "prepare_ve33_claim_fees",
-      "prepare_ve33_reinvest",
-      "prepare_ve33_claim_all_fees",
-      "prepare_ve33_clear_vote",
-      "get_ve33_allocations",
-      "prepare_ve33_reallocation",
       "get_positions_by_owner",
       "get_pool",
       "get_pool_liquidity",
@@ -293,9 +267,6 @@ describe("Worker discovery", () => {
       "get_rewards_claims_by_owner",
       "prepare_rewards_claim",
       "prepare_revenue_buybacks",
-      "prepare_ve33_increase_stake",
-      "prepare_ve33_merge",
-      "prepare_ve33_withdraw",
       "get_liquidity_opportunities",
       "prepare_pool_initialization",
       "get_aave_v3_markets",
@@ -455,30 +426,6 @@ describe("Worker discovery", () => {
         })),
       }).success,
     ).toBe(false);
-    const stonxAllocations = catalog.tools.find(
-      (tool) => tool.name === "get_ve33_allocations",
-    );
-    expect(stonxAllocations?.description).toContain(
-      "show all my Ekubo STONX allocations",
-    );
-    expect(
-      (stonxAllocations?.inputSchema as { required?: string[] }).required,
-    ).toEqual(["owner"]);
-    expect(
-      getVe33AllocationsSchema.safeParse({
-        owner: "0x1111111111111111111111111111111111111111",
-      }).success,
-    ).toBe(true);
-    expect(
-      getVe33AllocationsSchema.safeParse({
-        chain_id: "46630",
-        owner: "0x1111111111111111111111111111111111111111",
-      }).success,
-    ).toBe(false);
-    expect(ROBINHOOD_STONX_CHAIN_ID).toBe("4663");
-    expect(ROBINHOOD_STONX_VE_TOKEN).toBe(
-      "0x9d7008E169D040B6c0140eb92E7cA82B12643497",
-    );
     const swap = catalog.tools.find(
       (tool) => tool.name === "get_quotes_with_plans",
     );
@@ -508,21 +455,6 @@ describe("Worker discovery", () => {
         (swap?.inputSchema as { required?: string[] }).required ?? [],
       ).not.toContain(field);
     }
-    expect(
-      prepareVe33ReinvestSchema.safeParse({
-        phase: "swap",
-        chain_id: "4663",
-        ve_token: "0x1111111111111111111111111111111111111111",
-        sender: "0x2222222222222222222222222222222222222222",
-        stake_token: "0x3333333333333333333333333333333333333333",
-        fee_balances: [
-          {
-            token: "0x4444444444444444444444444444444444444444",
-            amount: "1",
-          },
-        ],
-      }).success,
-    ).toBe(false);
     expect(listTokens?.description).toContain("tokenized stocks and stablecoins");
     expect(
       (listTokens?.inputSchema as { required?: string[] }).required,
@@ -539,47 +471,6 @@ describe("Worker discovery", () => {
     expect(swap?.description).toContain(
       "Changed terms need fresh plans, validated minimum output and new simulation/authorization",
     );
-    expect(
-      prepareVe33VoteSchema.shape.current_vote.safeParse(null).success,
-    ).toBe(false);
-    expect(
-      prepareVe33ExtendSchema.shape.current_pool_key.safeParse(null).success,
-    ).toBe(false);
-    expect(
-      prepareVe33StakeSchema.safeParse({
-        chain_id: "4663",
-        ve_token: ROBINHOOD_STONX_VE_TOKEN,
-        sender: "0x1111111111111111111111111111111111111111",
-        stake_token: "0x570c5aa79c798e7a418412cc8399ae5bcce570c5",
-        amount: "1",
-        salt: `0x${"12".repeat(32)}`,
-      }).success,
-    ).toBe(true);
-    const twentyFiveTargets = Array.from({ length: 25 }, (_, index) => ({
-      pool_key_id: String(index + 1),
-      swap_fee: String(index),
-      weight_bps: 400,
-    }));
-    const reallocationBase = {
-      chain_id: "4663",
-      ve_token: ROBINHOOD_STONX_VE_TOKEN,
-      sender: "0x1111111111111111111111111111111111111111",
-      current_state_id: `0x${"34".repeat(32)}`,
-      salt_nonce: `0x${"56".repeat(32)}`,
-    };
-    expect(
-      prepareVe33ReallocationSchema.safeParse({
-        ...reallocationBase,
-        targets: twentyFiveTargets,
-      }).success,
-    ).toBe(true);
-    expect(
-      prepareVe33ReallocationSchema.safeParse({
-        ...reallocationBase,
-        targets: [...twentyFiveTargets, twentyFiveTargets[0]],
-      }).success,
-    ).toBe(false);
-
     const spec = await worker.fetch(
       new Request("https://mcp.ekubo.org/openapi.json"),
       env,
@@ -680,7 +571,6 @@ describe("Worker discovery", () => {
       "Scope: the handoff and calldata rules here govern this server's tools",
       "do not substitute hand-built calldata for a prepared plan",
       "ekubo://docs/execution-plan",
-      "ekubo://docs/ve33-workflow",
       "ekubo://docs/lp-position-workflow",
       "do not infer it from the machine, repository, or keystore",
       "Aave market discovery happens directly between the agent",
@@ -695,14 +585,9 @@ describe("Worker discovery", () => {
       publicToolCatalog.find((tool) => tool.name === name)!.description;
     for (const [name, rule] of [
       ["get_quotes_with_plans", "All/max: exact wallet balance"],
-      ["prepare_ve33_reallocation", "pass its exact state_id"],
-      ["prepare_ve33_reinvest", "never a pre-existing balance"],
-      ["prepare_ve33_extend", "max_duration=true must be the user's explicit choice"],
-      ["get_liquidity_opportunities", "ranking_complete=false"],
       ["prepare_lp_position_deposit", "never a quoted output"],
       ["prepare_lp_position_earnings_claim", "expected_owner"],
       ["prepare_lp_position_withdraw", "expected_owner"],
-      ["get_ve33_allocations", "pass only owner"],
     ] as const) {
       expect(describes(name)).toContain(rule);
     }
@@ -828,9 +713,6 @@ describe("Worker discovery", () => {
     ).toContain("ekubo://docs/quoter-api");
     expect(
       resourceResult.result.resources.map((resource) => resource.uri),
-    ).toContain("ekubo://docs/ve33-workflow");
-    expect(
-      resourceResult.result.resources.map((resource) => resource.uri),
     ).toContain("ekubo://docs/execution-plan");
     expect(
       resourceResult.result.resources.map((resource) => resource.uri),
@@ -919,71 +801,11 @@ describe("Worker discovery", () => {
       contracts: Record<string, { name: string; abi_resource_uri: string }>;
     };
     expect(Object.values(robinhoodDirectory.contracts)).toContainEqual(
-      expect.objectContaining({ name: "VeToken" }),
-    );
-    expect(Object.values(robinhoodDirectory.contracts)).toContainEqual(
       expect.objectContaining({
         name: "YulRouter",
         abi_resource_uri:
           "ekubo://contracts/evm/4663/0x03c8B90854b90AA22448b11e885F692972DA441C",
       }),
-    );
-
-    const veTokenContract = await worker.fetch(
-      new Request("https://mcp.ekubo.org/mcp", {
-        method: "POST",
-        headers: { ...headers, "mcp-protocol-version": "2025-11-25" },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: 33,
-          method: "resources/read",
-          params: {
-            uri: "ekubo://contracts/evm/4663/0x9d7008e169d040b6c0140eb92e7ca82b12643497",
-          },
-        }),
-      }),
-      env,
-      context,
-    );
-    expect(veTokenContract.status).toBe(200);
-    const veTokenResult = (await mcpJson(veTokenContract)) as {
-      result: { contents: { text: string }[] };
-    };
-    const veToken = JSON.parse(
-      veTokenResult.result.contents[0]?.text ?? "{}",
-    ) as {
-      name: string;
-      address: string;
-      abi: { type: string; name?: string }[];
-      vetoken_safety: {
-        claim_current_pool_fees_before: string[];
-        forbidden_ownership_and_nft_actions: string[];
-        notes: string[];
-      };
-    };
-    expect(veToken.name).toBe("VeToken");
-    expect(veToken.address).toBe("0x9d7008E169D040B6c0140eb92E7cA82B12643497");
-    expect(veToken.abi).toContainEqual(
-      expect.objectContaining({
-        type: "function",
-        name: "claimPoolFeesToSelf",
-      }),
-    );
-    expect(veToken.vetoken_safety.claim_current_pool_fees_before).toContain(
-      "vote",
-    );
-    expect(veToken.vetoken_safety.claim_current_pool_fees_before).toContain(
-      "mergeStakes (claim the full source NFT)",
-    );
-    expect(veToken.vetoken_safety.notes.join(" ")).toContain("Never call burn");
-    expect(veToken.vetoken_safety.forbidden_ownership_and_nft_actions).toEqual(
-      expect.arrayContaining([
-        "transferOwnership",
-        "transferFrom",
-        "safeTransferFrom",
-        "approve (ERC721)",
-        "burn",
-      ]),
     );
 
     const quoterContract = await worker.fetch(
@@ -1006,138 +828,6 @@ describe("Worker discovery", () => {
     };
     expect(contractResult.result.contents[0]?.text).toContain(
       "GET /{chainId}/{signedAmount}/{specifiedToken}/{otherToken}",
-    );
-
-    const splitPlan = await worker.fetch(
-      new Request("https://mcp.ekubo.org/mcp", {
-        method: "POST",
-        headers: { ...headers, "mcp-protocol-version": "2025-11-25" },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: 5,
-          method: "tools/call",
-          params: {
-            name: "prepare_ve33_split",
-            arguments: {
-              chain_id: "4663",
-              ve_token: "0x9d7008E169D040B6c0140eb92E7cA82B12643497",
-              sender: "0x1111111111111111111111111111111111111111",
-              ve_id: "123",
-              amount: "1",
-              salt: `0x${"12".repeat(32)}`,
-            },
-          },
-        }),
-      }),
-      env,
-      context,
-    );
-    expect(splitPlan.status).toBe(200);
-    const splitResult = (await mcpJson(splitPlan)) as {
-      result: {
-        structuredContent: {
-          action: string;
-          execution_plan_ready: boolean;
-          execution_plan?: unknown;
-          execution_plan_reference: {
-            kind: string;
-            artifact_type: string;
-            url: string;
-            integrity: { algorithm: string; value: `0x${string}` };
-            bytes: number;
-          };
-        };
-      };
-    };
-    expect(splitResult.result.structuredContent.action).toBe("ve33_split");
-    expect(
-      splitResult.result.structuredContent.execution_plan_reference.url,
-    ).toStartWith("http");
-    expect(splitResult.result.structuredContent.execution_plan_ready).toBe(
-      true,
-    );
-    expect(splitResult.result.structuredContent.execution_plan).toBeUndefined();
-    const reference =
-      splitResult.result.structuredContent.execution_plan_reference;
-    expect(reference).toMatchObject({
-      kind: "artifact_reference",
-      artifact_type: "execution_plan",
-    });
-    expect(reference).not.toHaveProperty("summary");
-    expect(reference.url).toMatch(
-      /^https:\/\/mcp\.ekubo\.org\/artifact\/[0-9a-f-]{36}$/,
-    );
-
-    const planFetch = await worker.fetch(
-      new Request(reference.url),
-      env,
-      context,
-    );
-    expect(planFetch.status).toBe(200);
-    const planBody = await planFetch.text();
-    expect(reference.integrity.algorithm).toBe("keccak256");
-    expect(keccak256(stringToHex(planBody))).toBe(reference.integrity.value);
-    expect(new TextEncoder().encode(planBody).length).toBe(reference.bytes);
-    expect(JSON.parse(planBody)).toMatchObject({
-      schema_version: "1",
-      chain_id: "4663",
-      ordered_steps: [{ kind: "execution" }],
-    });
-
-    const clearVotePlan = await worker.fetch(
-      new Request("https://mcp.ekubo.org/mcp", {
-        method: "POST",
-        headers: { ...headers, "mcp-protocol-version": "2025-11-25" },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: 6,
-          method: "tools/call",
-          params: {
-            name: "prepare_ve33_clear_vote",
-            arguments: {
-              chain_id: "4663",
-              ve_token: "0x9d7008E169D040B6c0140eb92E7cA82B12643497",
-              sender: "0x1111111111111111111111111111111111111111",
-              votes: [
-                {
-                  ve_id: "123",
-                  current_pool_key: {
-                    token0: "0x0000000000000000000000000000000000000000",
-                    token1: "0x2222222222222222222222222222222222222222",
-                    fee: "0",
-                    tick_spacing: 4,
-                    extension: "0x4444444444444444444444444444444444444444",
-                  },
-                },
-              ],
-            },
-          },
-        }),
-      }),
-      env,
-      context,
-    );
-    expect(clearVotePlan.status).toBe(200);
-    const clearVoteResult = (await mcpJson(clearVotePlan)) as {
-      result: {
-        structuredContent: {
-          action: string;
-          execution_plan_reference: { artifact_type: string };
-          onchain_validation: {
-            read_calls?: unknown;
-            read_calls_reference: { artifact_type: string; url: string };
-          };
-        };
-      };
-    };
-    const cleared = clearVoteResult.result.structuredContent;
-    expect(cleared.action).toBe("ve33_clear_vote");
-    expect(cleared.execution_plan_reference.artifact_type).toBe(
-      "execution_plan",
-    );
-    expect(cleared.onchain_validation.read_calls).toBeUndefined();
-    expect(cleared.onchain_validation.read_calls_reference.artifact_type).toBe(
-      "read_calls",
     );
 
     const missingPlan = await worker.fetch(

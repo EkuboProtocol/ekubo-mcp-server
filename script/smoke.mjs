@@ -47,16 +47,6 @@ const expectedTools = [
   "get_tokens",
   "get_quotes_with_plans",
   "get_value_transfer_status",
-  "prepare_ve33_vote",
-  "prepare_ve33_extend",
-  "prepare_ve33_stake",
-  "prepare_ve33_split",
-  "prepare_ve33_claim_fees",
-  "prepare_ve33_reinvest",
-  "prepare_ve33_claim_all_fees",
-  "prepare_ve33_clear_vote",
-  "get_ve33_allocations",
-  "prepare_ve33_reallocation",
   "get_positions_by_owner",
   "get_pool",
   "get_pool_liquidity",
@@ -85,9 +75,6 @@ const expectedTools = [
   "get_rewards_claims_by_owner",
   "prepare_rewards_claim",
   "prepare_revenue_buybacks",
-  "prepare_ve33_increase_stake",
-  "prepare_ve33_merge",
-  "prepare_ve33_withdraw",
   "get_liquidity_opportunities",
   "prepare_pool_initialization",
   "get_aave_v3_markets",
@@ -176,8 +163,8 @@ assert(
   "MCP server version is stale",
 );
 assert(
-  initialized.result?.instructions?.includes("VeToken ERC721 transfer/approval"),
-  "MCP VeToken safety instructions are missing",
+  initialized.result?.instructions?.includes("Pass each envelope unchanged"),
+  "MCP wallet handoff instructions are missing",
 );
 assert(
   initialized.result?.instructions?.includes(expectedCatalogRevision),
@@ -255,20 +242,9 @@ const robinhoodDirectory = JSON.parse(
 );
 assert(
   Object.values(robinhoodDirectory.contracts ?? {}).some(
-    (contract) => contract.name === "VeToken",
+    (contract) => contract.name === "YulRouter",
   ),
-  "Robinhood Chain VeToken resource is missing",
-);
-
-const allocationsCall = await mcpRequest(6, "tools/call", {
-  name: "get_ve33_allocations",
-  arguments: { owner: "0x0000000000000000000000000000000000000001" },
-});
-const allocations = allocationsCall.result?.structuredContent;
-assert(
-  allocationsCall.result?.isError !== true &&
-    typeof allocations?.state_id === "string",
-  "get_ve33_allocations did not return a state_id",
+  "Robinhood Chain YulRouter resource is missing",
 );
 
 const listTokensCall = await mcpRequest(7, "tools/call", {

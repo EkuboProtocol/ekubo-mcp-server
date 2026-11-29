@@ -32,7 +32,6 @@ type Fetcher = typeof fetch;
 
 const V3_CORE = getAddress("0x00000000000014aA86C5d3c41765bb24e11bd701");
 const MEV_CAPTURE_V3 = getAddress("0x5555fF9Ff2757500BF4EE020DcfD0210CFfa41Be");
-const VE33 = getAddress("0xD18685a514E59b06d59824e16Db07e73345d9953");
 const NATIVE_TOKEN = getAddress("0x0000000000000000000000000000000000000000");
 const TARGET_PRICE_SPECIFIED_AMOUNT = -(1n << 127n);
 
@@ -398,7 +397,7 @@ function fixPriceHop(
 ): Hop {
   const extension = getAddress(extensionValue);
   const shared = { poolKey, sqrtRatioLimit, allowPartial: true } as const;
-  return extension === MEV_CAPTURE_V3 || extension === VE33
+  return extension === MEV_CAPTURE_V3
     ? { type: "forwarded", ...shared }
     : { type: "core", ...shared };
 }

@@ -1,5 +1,5 @@
 import { fakeArtifactStore } from "./fake-r2.js";
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, mock } from "bun:test";
 import {
   planStepKinds,
   planTargets,
@@ -47,7 +47,7 @@ describe("LP position preparation", () => {
       token0: native,
       token1: usdg,
       fee: "0",
-      extension: ve33,
+      extension: native,
       tickSpacing: 1024,
     });
     const result = preparePoolInitialization({
@@ -68,12 +68,12 @@ describe("LP position preparation", () => {
         initial_tick: -20_167_000,
       },
       positions_manager: {
-        address: ve33Positions,
-        contract: "Ve33Positions",
+        address: positionsV3,
+        contract: "Positions",
       },
     });
     expect(planFunctions(result, ALL_ABI)).toEqual(["maybeInitializePool"]);
-    expect(planTargets(result)).toEqual([ve33Positions]);
+    expect(planTargets(result)).toEqual([positionsV3]);
     expect(planValues(result)).toEqual(["0"]);
     expect(result.pool.initialization.idempotent_if_already_initialized).toBe(
       true,
@@ -81,7 +81,7 @@ describe("LP position preparation", () => {
     expect(result.execution_plan.ordered_steps).toHaveLength(1);
     expect(result.execution_plan.ordered_steps[0]?.kind).toBe("execution");
     expect(result.execution_plan.ordered_steps[0]?.transaction.to).toBe(
-      ve33Positions,
+      positionsV3,
     );
 
     const standardPool = derivePoolId({
@@ -121,7 +121,7 @@ describe("LP position preparation", () => {
       token0: native,
       token1: usdg,
       fee: "0",
-      extension: ve33,
+      extension: native,
       tickSpacing: 1024,
     });
     const result = await prepareLpPositionDeposit(
@@ -148,7 +148,7 @@ describe("LP position preparation", () => {
               token1: usdg,
               fee: "0x0",
               tick_spacing: "0x400",
-              extension: ve33,
+              extension: native,
               stableswap_params: null,
             },
             state: {
@@ -168,7 +168,7 @@ describe("LP position preparation", () => {
       }) as typeof fetch,
     );
 
-    expect(result.positions_manager.address).toBe(ve33Positions);
+    expect(result.positions_manager.address).toBe(positionsV3);
     expect(
       BigInt(result.liquidity_protection.minimum_liquidity),
     ).toBeGreaterThan(0n);
@@ -200,7 +200,7 @@ describe("LP position preparation", () => {
       token0: usdg,
       token1: aapl,
       fee: "0",
-      extension: ve33,
+      extension: native,
       tickSpacing: 1024,
     });
     const result = await prepareLpPositionDeposit(
@@ -227,7 +227,7 @@ describe("LP position preparation", () => {
               token1: aapl,
               fee: "0x0",
               tick_spacing: "0x400",
-              extension: ve33,
+              extension: native,
               stableswap_params: null,
             },
             state: {
@@ -290,7 +290,7 @@ describe("LP position preparation", () => {
       token0: native,
       token1: usdg,
       fee: "0",
-      extension: ve33,
+      extension: native,
       tickSpacing: 1024,
     });
     const result = await prepareLpPositionDeposit(
@@ -410,49 +410,20 @@ describe("LP position preparation", () => {
     expect(result.wallet_handoff.calldata_complete).toContain("reference argument");
   });
 
-  it("prepares Ve33 reward claiming without removing liquidity", async () => {
-    const result = await prepareLpPositionEarningsClaim(
-      env,
-      {
-        chainId: "4663",
-        sender,
-        positionsAddress: ve33Positions,
-        tokenId: "43",
-      },
-      ownedPositionFetcher({
-        positionsAddress: ve33Positions,
-        extension: ve33,
-        tokenId: "43",
-      }),
-    );
-
-    expect(result.action).toBe("ekubo_claim_lp_position_rewards");
-    expect(result.claim).toMatchObject({
-      kind: "claim_rewards",
-      implementation_function: "claimRewards",
-      removes_liquidity: false,
-      burns_or_transfers_nft: false,
-    });
-    expect(result.onchain_validation.claimable_result_fields).toEqual([
-      "rewardAmount",
-    ]);
-    expect(
-      result.onchain_validation.current_state_query.inner_calls.map(
-        (call) => call.function,
-      ),
-    ).toEqual([
-      "maybeAccumulateRewards",
-      "getPositionRewardsAndLiquidity",
-      "ownerOf",
-    ]);
-    expect(result.reward_token?.known_address).toBe(
-      "0x570C5aa79c798E7A418412cC8399ae5bcCe570C5",
-    );
-    expect([
-      ...new Set(
-        planTargets(result),
-      ),
-    ]).toEqual([ve33Positions]);
+  it("rejects direct STONX Ve33 claim and withdrawal inputs without upstream requests", async () => {
+    const fetcher = mock(() => { throw new Error("unexpected upstream request"); });
+    const input = { chainId: "0x1237", sender, positionsAddress: BigInt(ve33Positions).toString(), tokenId: "43" };
+    await expect(prepareLpPositionEarningsClaim(env, input, fetcher as unknown as typeof fetch))
+      .rejects.toMatchObject({ code: "unsupported_stonx_lp", message: expect.stringContaining("positions_address") });
+    await expect(prepareLpPositionWithdraw(env, {
+      chainId: "4663",
+      sender,
+      withdrawals: [
+        { positionsAddress: positionsV3, tokenId: "42", liquidity: "1" },
+        { positionsAddress: ve33Positions, tokenId: "43", liquidity: "1" },
+      ],
+    }, fetcher as unknown as typeof fetch)).rejects.toMatchObject({ code: "unsupported_stonx_lp" });
+    expect(fetcher).not.toHaveBeenCalled();
   });
 
   it("uses the explicit zero-liquidity fee path for legacy v2", async () => {
@@ -518,36 +489,18 @@ describe("LP position preparation", () => {
     );
   });
 
-  it("prepares a full Ve33 withdrawal with its reward claim", async () => {
-    const result = await prepareLpPositionWithdraw(
-      env,
-      {
-        chainId: "4663",
-        sender,
-        withdrawals: [
-          {
-            positionsAddress: ve33Positions,
-            tokenId: "43",
-            liquidity: "1000",
-          },
-        ],
-      },
-      ownedPositionFetcher({
-        positionsAddress: ve33Positions,
-        extension: ve33,
-        tokenId: "43",
-      }),
-    );
-
-    expect(result.withdrawals[0].withdrawal).toMatchObject({
-      implementation_function: "withdrawAndClaimRewards",
-      full_withdrawal_by_indexed_snapshot: true,
-      collects_fees: false,
-      claims_ve33_rewards: true,
+  it("rejects direct STONX Ve33 pool keys for initialization and deposits", async () => {
+    const { pool_key: poolKey } = derivePoolId({
+      token0: native, token1: usdg, fee: "0", extension: ve33, tickSpacing: 1024,
     });
-    expect(result.onchain_validation.current_state_queries[0].required_current_liquidity_at_least).toBe(
-      "1000",
-    );
+    const input = { chainId: "4663", sender, coreAddress: core, poolKey, initialTick: 0 };
+    expect(() => preparePoolInitialization(input)).toThrow("pool_key.config identifies a STONX Ve33");
+    const fetcher = mock(() => { throw new Error("unexpected upstream request"); });
+    await expect(prepareLpPositionDeposit(env, {
+      ...input, mode: "mint_new", tickLower: -1024, tickUpper: 1024,
+      maxAmount0: "1000", maxAmount1: "1000", slippageBps: 50,
+    }, fetcher as unknown as typeof fetch)).rejects.toMatchObject({ code: "unsupported_stonx_lp" });
+    expect(fetcher).not.toHaveBeenCalled();
   });
 
   it("prepares unrelated position withdrawals as one atomic wallet batch", async () => {
@@ -656,7 +609,7 @@ describe("LP position preparation", () => {
       token0: native,
       token1: ldo,
       fee: "0",
-      extension: ve33,
+      extension: native,
       tickSpacing: 1024,
     });
     const result = await prepareLpPositionDeposit(
@@ -683,7 +636,7 @@ describe("LP position preparation", () => {
               token1: ldo,
               fee: "0x0",
               tick_spacing: "0x400",
-              extension: ve33,
+              extension: native,
               stableswap_params: null,
             },
             state: {
@@ -765,7 +718,7 @@ function ownedPositionFetcher({
             pool_key: {
               token0: native,
               token1: usdg,
-              fee: extension === ve33 ? "0" : "1844674407370955",
+              fee: "1844674407370955",
               tick_spacing: "1024",
               extension,
               stableswap_params: null,
@@ -781,12 +734,6 @@ function ownedPositionFetcher({
       return Response.json([
         { chain_id: "4663", address: native, symbol: "ETH", decimals: 18 },
         { chain_id: "4663", address: usdg, symbol: "USDG", decimals: 6 },
-        {
-          chain_id: "4663",
-          address: "0x570C5aa79c798E7A418412cC8399ae5bcCe570C5",
-          symbol: "STONX",
-          decimals: 18,
-        },
       ]);
     }
     return new Response("not found", { status: 404 });

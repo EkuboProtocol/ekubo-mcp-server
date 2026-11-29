@@ -96,15 +96,11 @@ const TOOL_COST: Record<string, number> = {
   export_tokens: 4,
   get_position: 3,
   get_position_pool_candidates: 3,
-  get_ve33_allocations: 3,
   get_liquidity_opportunities: 4,
 
   get_quotes_with_plans: 10,
   get_value_transfer_status: 2,
 
-  prepare_ve33_reinvest: 8,
-  prepare_ve33_claim_all_fees: 6,
-  prepare_ve33_reallocation: 6,
 };
 
 function defaultToolCost(name: string): number {

@@ -32,7 +32,50 @@ const POSITIONS_V2_ADDRESS = getAddress(
 const VE33_POSITIONS_ADDRESS = getAddress(
   "0xdA38ac72CE7220c4dd7719d114ef94eDadb8f068",
 );
-const VE33_ADDRESS = getAddress("0xD18685a514E59b06d59824e16Db07e73345d9953");
+const VE33_EXTENSION_ADDRESS = getAddress("0xD18685a514E59b06d59824e16Db07e73345d9953");
+// The canonical Ve33 LP deployments are scoped to Robinhood mainnet and testnet.
+export function hasStonxLpDeployment(chainId: string | number) {
+  if (!/^(?:[0-9]+|0x[\da-f]+)$/i.test(String(chainId))) return false;
+  const id = BigInt(chainId);
+  return id === 4663n || id === 46630n;
+}
+
+function sameIndexedAddress(value: unknown, address: Address): boolean {
+  if (typeof value !== "string" || !/^(?:[0-9]+|0x[\da-f]+)$/i.test(value)) {
+    return false;
+  }
+  return BigInt(value) === BigInt(address);
+}
+
+export function isStonxLpExtension(chainId: string | number, extension: unknown) {
+  return hasStonxLpDeployment(chainId) && sameIndexedAddress(extension, VE33_EXTENSION_ADDRESS);
+}
+
+export function isStonxLpManager(chainId: string | number, manager: unknown) {
+  return hasStonxLpDeployment(chainId) && sameIndexedAddress(manager, VE33_POSITIONS_ADDRESS);
+}
+
+export function isStonxIndexedPosition(position: unknown) {
+  if (!isRecord(position)) return false;
+  const chainId = position.chain_id;
+  if (typeof chainId !== "string" && typeof chainId !== "number") return false;
+  return (
+    isStonxLpManager(chainId, position.positions_address) ||
+    (isRecord(position.pool_key) && isStonxLpExtension(chainId, position.pool_key.extension))
+  );
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+export function unsupportedStonxLp(argument: string) {
+  return new ServiceError(
+    "unsupported_stonx_lp",
+    `${argument} identifies a STONX Ve33 liquidity position or pool, which Ekubo MCP does not support. Choose a non-Ve33 pool or position.`,
+  );
+}
+
 const TWAMM_V2_ADDRESS = getAddress(
   "0xd4279c050da1f5c5b2830558c7a08e57e12b54ec",
 );
@@ -110,21 +153,6 @@ const POSITIONS_V2_STATE_ABI = [
   },
 ] as const satisfies Abi;
 
-const VE33_POSITIONS_STATE_ABI = [
-  {
-    type: "function",
-    name: "getPositionRewardsAndLiquidity",
-    inputs: POSITIONS_V3_STATE_ABI[0].inputs,
-    outputs: [
-      { name: "liquidity", type: "uint128", internalType: "uint128" },
-      { name: "principal0", type: "uint128", internalType: "uint128" },
-      { name: "principal1", type: "uint128", internalType: "uint128" },
-      { name: "rewardAmount", type: "uint256", internalType: "uint256" },
-    ],
-    stateMutability: "view",
-  },
-] as const satisfies Abi;
-
 const POOL_REFRESH_ABI = [
   {
     type: "function",
@@ -137,16 +165,6 @@ const POOL_REFRESH_ABI = [
         components: POOL_KEY_COMPONENTS,
       },
     ],
-    outputs: [],
-    stateMutability: "nonpayable",
-  },
-] as const satisfies Abi;
-
-const VE33_REFRESH_ABI = [
-  {
-    type: "function",
-    name: "maybeAccumulateRewards",
-    inputs: POOL_REFRESH_ABI[0].inputs,
     outputs: [],
     stateMutability: "nonpayable",
   },
@@ -173,7 +191,7 @@ export interface IndexedPosition {
   [key: string]: unknown;
 }
 
-type ManagerVersion = "positions_v2" | "positions_v3" | "ve33_positions_v3";
+type ManagerVersion = "positions_v2" | "positions_v3";
 
 interface InnerCall {
   purpose: string;
@@ -189,6 +207,16 @@ export function buildPositionStateReadPlan(
   position: IndexedPosition,
   expectedOwner?: string,
 ) {
+  if (isStonxIndexedPosition(position)) {
+    return {
+      available: false as const,
+      reason: "unsupported_stonx_lp",
+      chain_id: BigInt(position.chain_id).toString(),
+      positions_address: position.positions_address,
+      token_id: BigInt(position.id).toString(),
+      guidance: "Choose a non-Ve33 pool or position.",
+    };
+  }
   const chainId = BigInt(position.chain_id).toString();
   if (!SUPPORTED_EVM_CHAIN_IDS.has(chainId)) {
     return {
@@ -227,7 +255,6 @@ export function buildPositionStateReadPlan(
   });
   const refresh = calls.find(
     (call) =>
-      call.purpose === "accumulate_ve33_rewards_in_simulation" ||
       call.purpose === "execute_twamm_virtual_orders_in_simulation",
   );
   const expectedOwnerValue =
@@ -303,7 +330,7 @@ export function buildPositionStateReadPlan(
     semantics: {
       read_only: true,
       never_broadcast:
-        "This aggregate contains simulated state-changing refresh calls for TWAMM or Ve33 when required. Use it only as eth_call; never submit it as a transaction.",
+        "This aggregate contains simulated state-changing refresh calls for TWAMM when required. Use it only as eth_call; never submit it as a transaction.",
       atomic_refresh:
         refresh === undefined
           ? "No pre-read refresh is required for this pool extension."
@@ -383,25 +410,6 @@ function positionStateCalls(input: {
       stateMutability: "view",
       resultFields: POSITIONS_V2_STATE_ABI[0].outputs,
     });
-  } else if (input.managerVersion === "ve33_positions_v3") {
-    calls.push({
-      purpose: "position_state",
-      target: input.positionsAddress,
-      abi: VE33_POSITIONS_STATE_ABI,
-      functionName: "getPositionRewardsAndLiquidity",
-      callData: encodeFunctionData({
-        abi: VE33_POSITIONS_STATE_ABI,
-        functionName: "getPositionRewardsAndLiquidity",
-        args: [
-          input.tokenId,
-          input.poolKey,
-          input.bounds.lower,
-          input.bounds.upper,
-        ],
-      }),
-      stateMutability: "view",
-      resultFields: VE33_POSITIONS_STATE_ABI[0].outputs,
-    });
   } else {
     calls.push({
       purpose: "position_state",
@@ -449,28 +457,6 @@ function refreshCall(
   managerVersion: ManagerVersion,
 ): InnerCall | undefined {
   const normalizedExtension = normalizeAddress(extension);
-  if (managerVersion === "ve33_positions_v3") {
-    if (normalizedExtension !== VE33_ADDRESS) {
-      throw new ServiceError(
-        "invalid_position",
-        "Ve33Positions can only be queried with the canonical Ve33 extension",
-      );
-    }
-    return {
-      purpose: "accumulate_ve33_rewards_in_simulation",
-      target: VE33_ADDRESS,
-      abi: VE33_REFRESH_ABI,
-      functionName: "maybeAccumulateRewards",
-      callData: encodeFunctionData({
-        abi: VE33_REFRESH_ABI,
-        functionName: "maybeAccumulateRewards",
-        args: [poolKey],
-      }),
-      stateMutability: "nonpayable",
-      resultFields: [],
-    };
-  }
-
   const twammAddress =
     managerVersion === "positions_v2"
       ? normalizedExtension === TWAMM_V2_ADDRESS
@@ -593,7 +579,6 @@ function encodeV2PoolConfig(
 function positionManagerVersion(address: Address): ManagerVersion | undefined {
   if (address === POSITIONS_V2_ADDRESS) return "positions_v2";
   if (isPositionsV3Address(address)) return "positions_v3";
-  if (address === VE33_POSITIONS_ADDRESS) return "ve33_positions_v3";
   return undefined;
 }
 

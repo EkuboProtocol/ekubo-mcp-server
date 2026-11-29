@@ -8,9 +8,6 @@ Scope: Ekubo MCP initialize instructions, tools/list (including parameter descri
 | --- | --- | --- |
 | Initialize routing | Use this MCP before any browser; browser only for named interfaces or unsupported work | Capabilities and unsigned-plan boundary; no exclusive routing requirement |
 | Token discovery | Preferred token wins ambiguous symbol | Visibility is ranking, not authority to choose for the user |
-| New Ve33 stake | Maximum duration is the safe default | States actual omitted-duration behavior and shorter-duration support without calling a four-year lock safe |
-| Voter fee claims | Always safe before any other action | States unchanged vote/stake/lock/ownership and required wallet simulation/authorization |
-| Allocation recommendation | Apply with compact_max_lock | Default preserves locks; compact strategy is optional and discloses extensions and NFT burns |
 | Slippage parameters/workflow | Gas-sized defaults; size near gas value | No server default; gas-sized budget is an optional heuristic, explicit numeric user bounds remain exact |
 | Quote refresh | Do not call again except after named events | Re-quoting is supported; replacements need validation, simulation and authorization |
 | Pre-simulation checks | Do not read allowances or validate separately | Optional independent checks neither replace simulation nor extend validity |
@@ -23,7 +20,7 @@ Scope: Ekubo MCP initialize instructions, tools/list (including parameter descri
 - Exact amounts and provider precision limits remain unchanged; tolerance preferences do not override provider limits.
 - Simulation, owner authorization, policy denial, account isolation and uncertain-broadcast reconciliation remain independent boundaries.
 - Jurisdiction, issuer eligibility and unknown-asset holds remain unchanged; user preferences do not waive them.
-- LP measured balances after settled swaps, Ve33 state snapshots and claim-before-clear ordering remain because these protect actual transaction semantics, not merely a preferred conversational sequence.
+- LP measured balances after settled swaps remain required because they protect actual transaction semantics, not merely a preferred conversational sequence.
 - Protocol discovery remains direct/no-proxy where this server does not implement an upstream client; required deployment allowlists and guarded routes are unchanged.
 
 ## Verification boundary
