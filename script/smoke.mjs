@@ -126,6 +126,12 @@ const expectedTools = [
   "prepare_lido_unwrap",
   "prepare_lido_withdrawal_request",
   "prepare_lido_withdrawal_claim",
+  "create_moonpay_buy_link",
+  "create_moonpay_sell_link",
+  "get_moonpay_sell_transaction",
+  "create_coinbase_onramp_link",
+  "create_coinbase_offramp_link",
+  "get_coinbase_offramp_transaction",
 ];
 assert(
   catalog.server_version === expectedServerVersion,
