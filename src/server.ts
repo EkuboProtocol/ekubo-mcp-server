@@ -117,6 +117,7 @@ import {
   storeArtifact,
 } from "./artifact-store.js";
 import { withWalletSupportNotices } from "./chain-support.js";
+import { observeToolCallback } from "./tool-analytics.js";
 import { MCP_SERVER_VERSION, MCP_TOOL_CATALOG_REVISION } from "./version.js";
 import { PROTOCOL_SKILLS } from "./protocol-skills.js";
 import {
@@ -129,7 +130,6 @@ import {
   protocolBySlug,
   protocolMcpPath,
   PROTOCOLS,
-  toolEnabled,
   toolProtocol,
   type ProtocolSlug,
 } from "./protocols.js";
@@ -2159,6 +2159,7 @@ export function createEkuboServer(
   env: Env,
   origin = "https://mcp.ekubo.org",
   protocols: ReadonlySet<ProtocolSlug> = ALL_PROTOCOLS,
+  analyticsRoute?: string,
 ) {
   const only =
     protocols.size === 1
@@ -2199,21 +2200,30 @@ export function createEkuboServer(
   // every tool shares, however it was registered — which is also why the
   // per-protocol filter belongs here rather than at sixty call sites.
   const listedTools = new Map<string, RegisteredToolConfig>();
-  const registerWithPlanReferences = server.registerTool.bind(
+  const registerSdkTool = server.registerTool.bind(
     server,
   ) as unknown as (
     name: string,
     config: Record<string, unknown>,
     callback: (...args: unknown[]) => Promise<unknown>,
   ) => void;
+  const registerObservedTool = (
+    protocol: ProtocolSlug,
+    name: string,
+    config: Record<string, unknown>,
+    callback: (...args: unknown[]) => Promise<unknown>,
+  ) => registerSdkTool(name, config, observeToolCallback(
+    env.MCP_TOOL_ANALYTICS, analyticsRoute, protocol, name, callback,
+  ));
   server.registerTool = ((
     name: string,
     config: Record<string, unknown>,
     callback: (...args: unknown[]) => Promise<unknown>,
   ) => {
-    if (!toolEnabled(name, protocols)) return;
+    const protocol = toolProtocol(name);
+    if (protocol === undefined || !protocols.has(protocol)) return;
     listedTools.set(name, config as RegisteredToolConfig);
-    return registerWithPlanReferences(name, config, async (...args: unknown[]) => {
+    return registerObservedTool(protocol, name, config, async (...args: unknown[]) => {
       const result = (await callback(...args)) as {
         isError?: boolean;
         content?: unknown;
@@ -2249,7 +2259,7 @@ export function createEkuboServer(
         annotations: tool.annotations,
       };
       listedTools.set(tool.name, config as unknown as RegisteredToolConfig);
-      registerWithPlanReferences(tool.name, config, async (input: unknown) =>
+      registerObservedTool("ekubo", tool.name, config, async (input: unknown) =>
         toolResult(() =>
           xIdentityHandlers[tool.name](env, tool.schema.parse(input) as never),
         ),
