@@ -64,6 +64,9 @@
     // COINBASE_CDP_API_KEY_* and ONRAMP_LINK_SECRET secrets change together.
     "ONRAMP_MODE": "live"
   },
+  "analytics_engine_datasets": [
+    { "binding": "MCP_TOOL_ANALYTICS", "dataset": "mcp_tool_usage_prod_v1" }
+  ],
   "r2_buckets": [
     {
       "binding": "ARTIFACT_STORE",

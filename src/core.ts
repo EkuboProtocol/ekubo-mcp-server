@@ -53,6 +53,7 @@ export type Env = Omit<Cloudflare.Env, OptionalBindings> &
     ACROSS_API_URL?: string;
     LAYER_ZERO_API_URL?: string;
     LI_FI_API_URL?: string;
+    MCP_TOOL_ANALYTICS?: AnalyticsEngineDataset;
     ALLOWED_HOSTNAMES?: string;
     ALLOWED_ORIGINS?: string;
     MOONPAY_PUBLISHABLE_KEY?: string;

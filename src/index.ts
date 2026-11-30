@@ -93,7 +93,7 @@ export default {
 
       const requestOrigin = mcpRequest.headers.get("origin");
       const handler = createMcpHandler(
-        () => createEkuboServer(env, url.origin, mcpRoute.protocols),
+        () => createEkuboServer(env, url.origin, mcpRoute.protocols, mcpRoute.route),
         {
           route: mcpRoute.route,
           allowedHostnames:
