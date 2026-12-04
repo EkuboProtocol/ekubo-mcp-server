@@ -51,6 +51,10 @@ Another: the `/mcp/ekubo` tools budget grew by 500 characters (about 85 tokens) 
 `get_token` and the token output schemas can say that amounts and `usd_price` are per
 raw token and how `multiplier` converts them to shares; without it an agent quotes a
 stock-split token's price or amount wrong by the split ratio.
+And: the `/mcp/curve` tools budget grew from 5,000 to 12,000 characters (largest tool
+2,200) for the five Curve preparation tools (deposit, gauge stake and unstake, reward
+claim, withdraw), whose two-call quote/resume arguments must be named in the schema
+so an agent never computes a minimum itself.
 
 ## How the catalog is kept small
 

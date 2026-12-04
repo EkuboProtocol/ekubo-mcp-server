@@ -6,7 +6,7 @@ import {
 } from "./mcp-catalog.js";
 import { uniswapTools, uniswapCatalog } from "./uniswap/tools.js";
 import { safeTools, safeCatalog } from "./safe.js";
-import { curveTools, curveCatalog } from "./curve.js";
+import { curveTools, curveCatalog } from "./curve-tools.js";
 import { xIdentityHandlers, xIdentityTools } from "./x-identity.js";
 import {
   createMoonPayBuyLink,
@@ -3872,7 +3872,7 @@ const INSTRUCTION_SECTIONS: readonly InstructionSection[] = [
   },
   {
     protocols: ["curve"],
-    text: `Curve (Ethereum only): only stable-ng and twocrypto-ng pools are read. Require every current_state_query check before trusting a pool; on-chain values outrank Curve's API.`,
+    text: `Curve (Ethereum only): stable-ng and twocrypto-ng pools only. Require every read bundle check before trusting a pool or quote; on-chain values outrank Curve's API.`,
   },
 ];
 

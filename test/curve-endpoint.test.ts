@@ -148,10 +148,14 @@ afterEach(() => {
 });
 
 describe("Curve tools are discoverable", () => {
-  const names = ["get_curve_deployment", "get_curve_pools", "get_curve_pool", "get_curve_position"];
+  const names = [
+    "get_curve_deployment", "get_curve_pools", "get_curve_pool", "get_curve_position",
+    "prepare_curve_deposit", "prepare_curve_gauge_stake", "prepare_curve_gauge_unstake",
+    "prepare_curve_rewards_claim", "prepare_curve_withdraw",
+  ];
 
   for (const path of ["/mcp/curve", "/mcp?protocols=curve"]) {
-    it(`lists exactly the Curve read tools at ${path}`, async () => {
+    it(`lists exactly the Curve tools at ${path}`, async () => {
       const tools = (await rpc(path, "tools/list")).result.tools as Json[];
       expect(tools.map((tool) => tool.name)).toEqual(names);
       for (const tool of tools) {

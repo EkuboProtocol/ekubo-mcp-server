@@ -1,6 +1,6 @@
 import { uniswapTools } from "./uniswap/tools.js";
 import { safeTools } from "./safe.js";
-import { curveTools } from "./curve.js";
+import { curveTools } from "./curve-tools.js";
 
 export const PROTOCOL_SLUGS = [
   "ekubo",
@@ -129,7 +129,7 @@ export const PROTOCOLS: readonly ProtocolDescriptor[] = [
     slug: "curve",
     title: "Curve",
     description:
-      "Curve Ethereum pool discovery from Curve's API and wallet reads of stable-ng and twocrypto-ng pools and owner positions",
+      "Curve Ethereum pool discovery, wallet reads and deposit, gauge stake, reward claim and withdraw plans for stable-ng and twocrypto-ng pools",
     skill: null,
     tools: curveTools.map((tool) => tool.name),
   },

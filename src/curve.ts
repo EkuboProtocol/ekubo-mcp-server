@@ -15,7 +15,7 @@ export const CURVE_API_BASE_URL = "https://api.curve.finance/v1";
 const CURVE_API_TIMEOUT_MS = 20_000;
 /** LiquidityGaugeV6 holds at most eight extra reward tokens (MAX_REWARDS). */
 const MAX_GAUGE_REWARDS = 8;
-const LP_DECIMALS = 18;
+export const LP_DECIMALS = 18;
 
 /**
  * Fixed Ethereum addresses, checked on chain on 2026-12-04 rather than copied
@@ -83,11 +83,11 @@ const SUPPORTED_TYPES = [
   "twocrypto_ng (Curve API registry factory-twocrypto, implementation twocrypto-optimized)",
 ];
 
-const addressInput = z
+export const addressInput = z
   .string()
   .regex(/^0x[0-9a-fA-F]{40}$/, "must be a 0x-prefixed 20-byte hex address")
   .transform((value) => getAddress(value.toLowerCase()));
-const chainInput = z
+export const chainInput = z
   .enum([CURVE_CHAIN_ID], { error: 'must be "1": Curve is read on Ethereum mainnet only' })
   .default(CURVE_CHAIN_ID)
   .describe("Ethereum mainnet (1), the only Curve chain supported");
@@ -149,7 +149,7 @@ const apiPoolSchema = z.looseObject({
   isMetaPool: z.boolean().nullish(),
   isBroken: z.boolean().nullish(),
 });
-type ApiPool = z.infer<typeof apiPoolSchema>;
+export type ApiPool = z.infer<typeof apiPoolSchema>;
 const apiPoolsResponseSchema = z.looseObject({
   data: z.looseObject({ poolData: z.array(z.unknown()) }),
 });
@@ -166,7 +166,7 @@ const apiBaseApysResponseSchema = z.looseObject({
 });
 type BaseApy = { daily: number | null; weekly: number | null };
 
-type Fetcher = typeof fetch;
+export type Fetcher = typeof fetch;
 
 async function curveApiJson(path: string, fetcher: Fetcher): Promise<unknown> {
   const url = `${CURVE_API_BASE_URL}${path}`;
@@ -331,7 +331,7 @@ function apySummary(pool: ApiPool, base: BaseApy | undefined) {
   };
 }
 
-function rewardTokens(pool: ApiPool) {
+export function rewardTokens(pool: ApiPool) {
   const seen = new Set<string>();
   return (pool.gaugeRewards ?? []).flatMap((reward) => {
     const token = optionalAddress(reward.tokenAddress);
@@ -451,7 +451,7 @@ async function findPool(pool: Address, fetcher: Fetcher) {
 
 type PoolCheck = { call_id: string; equals: string | boolean | readonly string[] };
 
-function read(
+export function read(
   id: string,
   to: Address,
   abi: Abi,
@@ -505,7 +505,7 @@ function twocryptoNgConfirmation(pool: Address, coins: readonly Address[]) {
   };
 }
 
-function poolReads(type: CurvePoolType, pool: Address, coins: readonly Address[], gauge: Address | null) {
+export function poolReads(type: CurvePoolType, pool: Address, coins: readonly Address[], gauge: Address | null) {
   const identity = type === "stable_ng"
     ? stableNgConfirmation(pool, coins)
     : twocryptoNgConfirmation(pool, coins);
@@ -532,7 +532,7 @@ function poolReads(type: CurvePoolType, pool: Address, coins: readonly Address[]
   };
 }
 
-async function supportedPool(poolAddress: Address, fetcher: Fetcher) {
+export async function supportedPool(poolAddress: Address, fetcher: Fetcher) {
   const found = await findPool(poolAddress, fetcher);
   const type = requireSupported(found.entry);
   const summary = poolSummary(found.entry, found.baseApys);
@@ -665,57 +665,3 @@ function positionInstruction(gauge: Address | null): string {
   if (gauge === null) return `${run} This pool has no gauge, so the position is the LP balance only.`;
   return `${run} Require gauge_lp_token to equal the pool. If reward_token_0..reward_count-1 lists a token missing from reward_tokens, call again with reward_tokens set to that on-chain list.`;
 }
-
-function tool<S extends z.ZodObject>(
-  name: string,
-  title: string,
-  description: string,
-  schema: S,
-  handler: (input: z.input<S>) => unknown,
-) {
-  return {
-    name,
-    title,
-    description,
-    schema,
-    handler: (input: unknown) => handler(input as z.input<S>),
-  };
-}
-
-export const curveTools = [
-  tool(
-    "get_curve_deployment",
-    "Get the fixed Curve Ethereum deployment",
-    "Locally return Curve's Ethereum contracts (CRV, Minter, GaugeController, stable-ng and twocrypto-ng factories and implementations), checked on chain, plus the units and rules an agent must respect. No API or RPC request.",
-    getCurveDeploymentSchema,
-    () => getCurveDeployment(),
-  ),
-  tool(
-    "get_curve_pools",
-    "Find Curve pools",
-    "Search Ethereum Curve pools from Curve's public API (pools above $10k TVL), sorted by TVL: coins with balances in base units, LP token, gauge, TVL, and base, CRV and reward APYs in percent. Filter by coin or pool address; page with offset and page.next_offset. supported marks the stable-ng and twocrypto-ng pools that get_curve_pool and get_curve_position accept.",
-    getCurvePoolsSchema,
-    (input) => getCurvePools(input),
-  ),
-  tool(
-    "get_curve_pool",
-    "Read one Curve pool, confirmed on chain",
-    "Return one stable-ng or twocrypto-ng Ethereum pool from Curve's API (coins, LP token, gauge, APYs) plus current_state_query.read_calls_reference: run it with wallet_batch_eth_call to confirm the factory, implementation, coins and gauge on chain and read live balances, fee, A and LP supply. Any other pool type is refused with unsupported_curve_pool_type.",
-    getCurvePoolSchema,
-    (input) => getCurvePool(input),
-  ),
-  tool(
-    "get_curve_position",
-    "Read an owner's Curve position",
-    "Return a wallet read bundle (current_state_query.read_calls_reference, for wallet_batch_eth_call) for an owner in a stable-ng or twocrypto-ng Ethereum pool: unstaked LP balance, staked gauge balance, CRV claimable through the Minter, and claimable extra rewards per token, all in base units. Nothing about the owner is sent to Curve's API.",
-    getCurvePositionSchema,
-    (input) => getCurvePosition(input),
-  ),
-];
-
-export const curveCatalog = curveTools.map(({ name, title, description, schema }) => ({
-  name,
-  title,
-  description,
-  inputSchema: z.toJSONSchema(schema, { io: "input" }),
-}));
