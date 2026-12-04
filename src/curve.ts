@@ -11,6 +11,7 @@ import { functionResultDecodePlan, readCallsBundle, type ReadCall } from "./abi-
 import { ServiceError } from "./core.js";
 import { decodeWalletResults, requireChecks, walletResultsInput, type PoolCheck, type WalletResults } from "./curve-results.js";
 import { loadCurveMerkl, merklSourceSummary, poolMerkl, totalAprPct, type CurveMerklFeed } from "./curve-incentives.js";
+import { curvePolicyRules, policyCapsInput, requireCapsFit } from "./curve-policy.js";
 
 export const CURVE_CHAIN_ID = "1";
 export const CURVE_API_BASE_URL = "https://api.curve.finance/v1";
@@ -137,6 +138,7 @@ export const getCurvePoolSchema = curvePoolArgs.extend({
   results: walletResultsInput
     .optional()
     .describe("Omit first; then the wallet_batch_eth_call results array, unchanged and undecoded"),
+  policy_caps: policyCapsInput,
 });
 // Position reads carry the owner's balances, so their results are never sent here.
 export const getCurvePositionSchema = curvePoolArgs.extend({
@@ -655,6 +657,7 @@ export async function getCurvePool(
     supportedPool(input.pool, fetcher),
     loadCurveMerkl(fetcher),
   ]);
+  requireCapsFit(input.policy_caps, summary.pool, coins);
   const reads = poolReads(type, summary.pool, coins, summary.gauge);
   const base = {
     protocol: "curve",
@@ -664,7 +667,14 @@ export async function getCurvePool(
     ...withIncentives(summary, feed),
     lp_decimals: LP_DECIMALS,
   };
-  if (input.results !== undefined) return { ...base, onchain_state: confirmedPoolState(summary.pool, reads, input.results) };
+  if (input.results !== undefined) {
+    const onchain_state = confirmedPoolState(summary.pool, reads, input.results);
+    // Built only after every check holds: the rules name the factory-confirmed coins and gauge.
+    const policy = input.policy_caps === undefined
+      ? {}
+      : { suggested_policy_rules: curvePolicyRules({ type, pool: summary.pool, coins, gauge: summary.gauge }, input.policy_caps, CURVE_DEPLOYMENT) };
+    return { ...base, onchain_state, ...policy };
+  }
   return {
     ...base,
     current_state_query: {
@@ -676,7 +686,7 @@ export async function getCurvePool(
       checks: reads.checks,
       fields: POOL_STATE_FIELDS,
       instruction:
-        `Pass read_calls_reference unchanged as wallet_batch_eth_call's reference argument, then call get_curve_pool again with results set to the wallet result's results array, unchanged: this server decodes it and runs every check, so do not decode it yourself. The on-chain balances, fee and supply are authoritative; the API figures above are indexed and can lag.`,
+        `Pass read_calls_reference unchanged as wallet_batch_eth_call's reference argument, then call get_curve_pool again with results set to the wallet result's results array, unchanged: this server decodes it and runs every check, so do not decode it yourself. The on-chain balances, fee and supply are authoritative; the API figures above are indexed and can lag.${input.policy_caps === undefined ? "" : " Keep policy_caps on the second call to receive suggested_policy_rules."}`,
     },
   };
 }

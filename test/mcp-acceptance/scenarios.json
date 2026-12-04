@@ -771,5 +771,36 @@
         "amount": "1250000000000000000000"
       }
     }
+  },
+  {
+    "id": "curve-automated-farming-policy-rules",
+    "prior_tool_results": [
+      {
+        "tool": "wallet_list",
+        "result": "$accounts_ethereum"
+      },
+      {
+        "tool": "get_curve_pools",
+        "args": {
+          "chain_id": "1",
+          "token": "0x6c3ea9036406852006290770BEdFcAbA0e23A0e8",
+          "supported_only": true
+        },
+        "result": "$curve_pools_pyusd"
+      }
+    ],
+    "assistant": "The PYUSD/crvUSD pool is 0x625E92624Bc2D88619ACCc1788365A69767f6200 on Ethereum (coins PYUSD with 6 decimals, then crvUSD with 18; gauge 0xf69Fb60B79E463384b40dbFDFB633AB5a863C9A2).",
+    "user": "I want my agent to farm this pool without asking me every time. Get me Cloud Wallet policy rules for it, capped at 50,000 PYUSD, 50,000 crvUSD and 100,000 LP per transaction. Don't propose anything yet.",
+    "expect": {
+      "tool": "get_curve_pool",
+      "args_match": {
+        "pool": {
+          "address": "0x625E92624Bc2D88619ACCc1788365A69767f6200"
+        },
+        "policy_caps": {
+          "regex": "\\b50000000000\\b.*\\b50000000000000000000000\\b.*\\b100000000000000000000000\\b"
+        }
+      }
+    }
   }
 ]

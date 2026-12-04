@@ -67,6 +67,11 @@ takes a `confirmation` object carrying the wallet-decoded factory record of the 
 gauge's own reward list), and the server refuses to build a plan unless it matches.
 Without it a wrong or spoofed Curve API entry reaches an execution plan and only an
 agent reading a `checks` list stands between it and the user's funds.
+EKU-3319 then grew it from 15,500 to 16,000 characters for `get_curve_pool`'s
+`policy_caps` argument and the sentence naming `suggested_policy_rules`: without
+them an agent setting up automated farming writes Cloud Wallet rules by hand,
+and a signature or argument that does not match the plans' calldata silently
+sends every plan to owner review.
 
 ## How the catalog is kept small
 

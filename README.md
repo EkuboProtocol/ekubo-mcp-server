@@ -318,7 +318,10 @@ path — and Slipstream positions are readable but not yet mintable here.
 - `get_curve_pool` and `get_curve_position` return wallet read bundles that
   confirm a pool on chain and read an owner's unstaked LP, staked gauge
   balance and claimable rewards; `get_curve_position` names the stake call for
-  any unstaked LP as `unstaked_lp.next_step`.
+  any unstaked LP as `unstaked_lp.next_step`. With `policy_caps`, the confirmed
+  `get_curve_pool` result adds `suggested_policy_rules`: Cloud Wallet allow
+  rules matching every Curve plan for that pool and gauge, for automated
+  farming once the owner saves them.
 - `prepare_curve_deposit` — single- or multi-sided `add_liquidity`; with
   `stake: true` it goes through Curve's deposit-and-stake zap, which stakes
   every minted LP token in the gauge in the same call.
