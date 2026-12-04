@@ -96,6 +96,19 @@ export const informationalOutputSchemas: Readonly<Record<string, z.ZodObject>> =
   get_merkl_deployment: fixedDeployment,
   get_aerodrome_deployment: fixedDeployment,
   get_lido_deployment: fixedDeployment,
+  get_curve_deployment: fixedDeployment,
+  get_curve_pools: z.looseObject({
+    protocol: z.literal("curve"),
+    chain_id: z.string(),
+    source: record,
+    pools: z.array(record),
+    page: z.looseObject({
+      offset: z.number().int(),
+      limit: z.number().int(),
+      total: z.number().int(),
+      next_offset: z.number().int().nullable(),
+    }),
+  }),
   decode_uniswap_v4_position_info: z.looseObject({
     tick_lower: z.number().int(),
     tick_upper: z.number().int(),

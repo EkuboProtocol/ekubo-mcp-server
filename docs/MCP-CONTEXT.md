@@ -51,6 +51,22 @@ Another: the `/mcp/ekubo` tools budget grew by 500 characters (about 85 tokens) 
 `get_token` and the token output schemas can say that amounts and `usd_price` are per
 raw token and how `multiplier` converts them to shares; without it an agent quotes a
 stock-split token's price or amount wrong by the split ratio.
+And: the `/mcp/curve` tools budget grew from 5,000 to 12,000 characters (largest tool
+2,200) for the five Curve preparation tools (deposit, gauge stake and unstake, reward
+claim, withdraw), whose two-call quote/resume arguments must be named in the schema
+so an agent never computes a minimum itself. The `use-curve` skill then grew `/mcp`
+instructions from 9,000 to 9,200 characters and resources from 4,200 to 4,400, and
+`/mcp/curve` resources from 300 to 850: the Curve line names the skill and says that
+only gauge-staked LP earns CRV and most Merkl incentives, claimed with
+`prepare_merkl_claim`, so "stake my LP for the Merkl rewards" reaches the gauge stake
+rather than a claim tool, and the skill is listed like every other protocol's.
+The security review of those tools (EKU-3311) then grew the `/mcp/curve` tools budget
+from 12,000 to 15,500 characters (largest tool 2,800): every Curve preparation tool now
+takes a `confirmation` object carrying the wallet-decoded factory record of the pool
+(coins, gauge, stable-ng implementation or twocrypto-ng version, and for claims the
+gauge's own reward list), and the server refuses to build a plan unless it matches.
+Without it a wrong or spoofed Curve API entry reaches an execution plan and only an
+agent reading a `checks` list stands between it and the user's funds.
 
 ## How the catalog is kept small
 

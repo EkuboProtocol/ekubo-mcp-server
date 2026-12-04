@@ -9,6 +9,7 @@ import { readdirSync, readFileSync } from "node:fs";
  */
 const ATTACHED = [
   "core.ts swapJurisdiction quoteJurisdiction",
+  "curve-prepare.ts curveJurisdiction quoteJurisdiction",
   "fix-price.ts prepareFixPoolPrice quoteJurisdiction",
   "liquidity.ts prepareLpPositionDeposit quoteJurisdiction",
   "server.ts prepare_auction_create withJurisdiction",

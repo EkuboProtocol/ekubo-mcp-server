@@ -83,6 +83,7 @@ const TOOL_COST: Record<string, number> = {
   get_sky_savings_deployment: 0,
   get_lido_deployment: 0,
   get_merkl_deployment: 0,
+  get_curve_deployment: 0,
 
   get_token: 1,
   get_pool: 1,
@@ -91,6 +92,12 @@ const TOOL_COST: Record<string, number> = {
   list_tokens: 1,
   get_positions_by_owner: 1,
   get_rewards_claims_by_owner: 1,
+
+  // Curve reads fetch Curve's public API; the single-pool and position reads
+  // can fall back to its 5 MB full listing and also store a read bundle.
+  get_curve_pools: 2,
+  get_curve_pool: 3,
+  get_curve_position: 3,
 
   get_tokens: 4,
   export_tokens: 4,

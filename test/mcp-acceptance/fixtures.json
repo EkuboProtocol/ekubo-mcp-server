@@ -268,5 +268,95 @@
         "visibility_priority": 99
       }
     ]
+  },
+  "accounts_ethereum": {
+    "granted_scopes": [
+      "write"
+    ],
+    "accounts": [
+      {
+        "account_id": "eip155:1:0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A",
+        "address": "0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A",
+        "chainId": 1,
+        "label": "Main",
+        "networks": [
+          {
+            "chainId": 1,
+            "status": "enabled"
+          }
+        ],
+        "networkChange": null,
+        "scopes": [
+          "write:0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A"
+        ]
+      }
+    ]
+  },
+  "curve_pools_pyusd": {
+    "protocol": "curve",
+    "chain_id": "1",
+    "source": {
+      "pools": "https://api.curve.finance/v1/getPools/big/ethereum",
+      "base_apys": "https://api.curve.finance/v1/getBaseApys/ethereum",
+      "fetched_at": "2026-12-04T20:04:25.889Z"
+    },
+    "units": "coins[].balance is in the coin's base units; apy_pct values are percentages; tvl_usd and usd_price are USD",
+    "pools": [
+      {
+        "pool": "0x625E92624Bc2D88619ACCc1788365A69767f6200",
+        "name": "pyUSD/crvUSD",
+        "symbol": "PYcrvUSD",
+        "pool_type": "stable_ng",
+        "supported": true,
+        "implementation": "factory-stable-ng/plainstableng",
+        "factory": "0x6A8cbed756804B16E05E741eDaBd5cB544AE21bf",
+        "lp_token": "0x625E92624Bc2D88619ACCc1788365A69767f6200",
+        "gauge": "0xf69Fb60B79E463384b40dbFDFB633AB5a863C9A2",
+        "coins": [
+          {
+            "token": "0x6c3ea9036406852006290770BEdFcAbA0e23A0e8",
+            "symbol": "PYUSD",
+            "decimals": 6,
+            "balance": "5172003434739",
+            "usd_price": 1.0001330801275832
+          },
+          {
+            "token": "0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E",
+            "symbol": "crvUSD",
+            "decimals": 18,
+            "balance": "37570006146251683237827687",
+            "usd_price": 0.9958540223907061
+          }
+        ],
+        "tvl_usd": 42586933.46760424,
+        "apy_pct": {
+          "base_daily": 0.58,
+          "base_weekly": 0.47,
+          "crv_min": 0.5713782351983174,
+          "crv_max": 1.4284455879957936,
+          "rewards": [
+            {
+              "token": "0x01791F726B4103694969820be083196cC7c045fF",
+              "symbol": "YB",
+              "apy": 0
+            },
+            {
+              "token": "0xD533a949740bb3306d119CC777fa900bA034cd52",
+              "symbol": "CRV",
+              "apy": 0
+            }
+          ]
+        },
+        "is_meta_pool": false,
+        "is_broken": false
+      }
+    ],
+    "page": {
+      "offset": 0,
+      "limit": 20,
+      "total": 1,
+      "next_offset": null
+    },
+    "next_step": "Call get_curve_pool with a supported pool to confirm it on chain, or get_curve_position for an owner's holdings in it."
   }
 }

@@ -1,0 +1,78 @@
+{
+ "success": true,
+ "data": {
+  "poolData": [
+   {
+    "id": "factory-stable-ng-54",
+    "address": "0xD27B00B6386172FC915F79a06B1374df2Da57d19",
+    "coinsAddresses": [
+     "0xd6759a4A3C9B89E2DE9250bdbb4d03Ac5bf7847d",
+     "0x7f39C581F595B53c5cb19bD0b3f8dA6c935E2Ca0"
+    ],
+    "decimals": [
+     "18",
+     "18"
+    ],
+    "virtualPrice": 0,
+    "amplificationCoefficient": "15",
+    "totalSupply": "0",
+    "name": "mstETH-WPUNKS-15/wstETH",
+    "implementationAddress": "0xDCc91f930b42619377C200BA05b7513f2958b202",
+    "symbol": "punk15wstE",
+    "implementation": "plainstableng",
+    "assetTypeName": "unknown",
+    "coins": [
+     {
+      "address": "0xd6759a4A3C9B89E2DE9250bdbb4d03Ac5bf7847d",
+      "usdPrice": null,
+      "decimals": "18",
+      "isBasePoolLpToken": false,
+      "symbol": "mwstETH-WPUNKS:30",
+      "name": "MetaStreet V2 Deposit: WPUNKS-wstETH:30",
+      "poolBalance": "0"
+     },
+     {
+      "address": "0x7f39C581F595B53c5cb19bD0b3f8dA6c935E2Ca0",
+      "usdPrice": 1948.068602583451,
+      "decimals": "18",
+      "isBasePoolLpToken": false,
+      "symbol": "wstETH",
+      "name": "Wrapped liquid staked Ether 2.0",
+      "poolBalance": "0"
+     }
+    ],
+    "poolUrls": {
+     "swap": [
+      "https://www.curve.finance/dex/ethereum/pools/0xD27B00B6386172FC915F79a06B1374df2Da57d19",
+      "https://classic.curve.finance/factory-stable-ng-54"
+     ],
+     "deposit": [
+      "https://www.curve.finance/dex/ethereum/pools/0xD27B00B6386172FC915F79a06B1374df2Da57d19",
+      "https://classic.curve.finance/factory-stable-ng-54/deposit"
+     ],
+     "withdraw": [
+      "https://www.curve.finance/dex/ethereum/pools/0xD27B00B6386172FC915F79a06B1374df2Da57d19",
+      "https://classic.curve.finance/factory-stable-ng-54/withdraw"
+     ]
+    },
+    "lpTokenAddress": "0xD27B00B6386172FC915F79a06B1374df2Da57d19",
+    "usdTotal": 0,
+    "isMetaPool": false,
+    "usdTotalExcludingBasePool": 0,
+    "usesRateOracle": false,
+    "isBroken": false,
+    "hasMethods": {
+     "exchange_received": false,
+     "exchange_extended": false
+    },
+    "creationTs": 1704283163,
+    "creationBlockNumber": 18926684,
+    "blockchainId": "ethereum",
+    "registryId": "factory-stable-ng",
+    "factory": true
+   }
+  ],
+  "tvl": 0
+ },
+ "generatedTimeMs": 1796412969433
+}

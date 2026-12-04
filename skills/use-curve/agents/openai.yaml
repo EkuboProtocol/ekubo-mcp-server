@@ -1,0 +1,4 @@
+interface:
+  display_name: "Use Curve"
+  short_description: "Find Curve pools and prepare guarded deposit, gauge stake, claim and withdraw plans"
+  default_prompt: "Use $use-curve to find a Curve pool on Ethereum, confirm it on chain through the wallet, read the user's position, and safely prepare and verify any deposit, gauge stake, reward claim or withdrawal, pointing to the merkl tools for Merkl incentives."

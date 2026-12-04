@@ -120,6 +120,15 @@ const expectedTools = [
   "prepare_uniswap_v4_add_liquidity",
   "prepare_uniswap_v4_remove_liquidity",
   "prepare_uniswap_v4_collect_fees",
+  "get_curve_deployment",
+  "get_curve_pools",
+  "get_curve_pool",
+  "get_curve_position",
+  "prepare_curve_deposit",
+  "prepare_curve_gauge_stake",
+  "prepare_curve_gauge_unstake",
+  "prepare_curve_rewards_claim",
+  "prepare_curve_withdraw",
   "get_lido_deployment",
   "prepare_lido_stake",
   "prepare_lido_wrap",
@@ -217,7 +226,7 @@ assert(
   ),
   "contract directory resource is missing",
 );
-for (const skill of ["use-morpho", "use-sky", "use-lido"]) {
+for (const skill of ["use-morpho", "use-sky", "use-lido", "use-curve"]) {
   assert(
     resources.result?.resources?.some(
       (resource) => resource.uri === `ekubo://skills/${skill}`,
