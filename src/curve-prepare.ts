@@ -1,18 +1,20 @@
-import { encodeFunctionData, getAddress, parseAbi, type Abi, type Address } from "viem";
+import { encodeFunctionData, parseAbi, zeroAddress, type Abi, type Address } from "viem";
 import { z } from "zod";
 import { readCallsBundle, type ReadCall } from "./abi-decode.js";
 import { ServiceError } from "./core.js";
 import {
+  CHECKS_RULE,
   CURVE_CHAIN_ID,
   CURVE_DEPLOYMENT,
   CURVE_GAUGE_ABI,
   CURVE_POOL_ABI,
   LP_DECIMALS,
+  MAX_GAUGE_REWARDS,
+  TWOCRYPTO_NG_VERSIONS,
   addressInput,
   chainInput,
   poolReads,
   read,
-  rewardTokens,
   supportedPool,
   type CurvePoolType,
   type Fetcher,
@@ -22,12 +24,14 @@ import { quoteJurisdiction, type AssetSide } from "./token-restrictions.js";
 import { erc20ApprovalTransaction, preparedTransaction, preparedUiAction } from "./ui-actions.js";
 
 /**
- * Curve preparation tools. The server holds no RPC, so every minimum comes
- * from the user's own wallet: the first call returns a quote read bundle
- * (calc_token_amount, calc_withdraw_one_coin or the pool balances), and the
- * second call, carrying the wallet-decoded quote back, applies slippage_bps
- * and returns the plan. The arithmetic stays here so an agent never computes
- * a minimum itself.
+ * Curve preparation tools. The server holds no RPC, and Curve's API is
+ * discovery input only, so every tool takes two calls. The first returns a
+ * read bundle for the user's own wallet: the pinned factory's record of the
+ * pool (coins, gauge, implementation or version) plus any quote
+ * (calc_token_amount, calc_withdraw_one_coin or the pool balances). The second
+ * call carries the wallet-decoded values back; the server refuses to build a
+ * plan unless the factory record matches the pool it is about to target, then
+ * applies slippage_bps itself so an agent never computes a minimum.
  */
 
 // Overloaded Vyper entry points are encoded with the explicit-receiver form.
@@ -59,6 +63,8 @@ const GAUGE_CONTROLLER_ABI = parseAbi(["function gauge_types(address _addr) view
 const ERC20_READ_ABI = parseAbi(["function balanceOf(address _owner) view returns (uint256)"]);
 const NATIVE_SENTINEL = "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE";
 const BPS = 10_000n;
+/** Same ceiling as the Uniswap quote tools; higher values leave almost no minimum. */
+const MAX_SLIPPAGE_BPS = 1_000;
 
 // ---------------------------------------------------------------------------
 // Inputs
@@ -73,10 +79,27 @@ const slippageInput = z
   .number()
   .int()
   .min(0)
-  .max(10_000)
+  .max(MAX_SLIPPAGE_BPS)
   .describe("Whole bps below the wallet-quoted output, applied exactly (rounded down); 10 = 0.1%. No default");
 const senderInput = addressInput.describe("Wallet that signs and receives");
 const poolInput = addressInput.describe("stable-ng or twocrypto-ng pool from get_curve_pools");
+
+const confirmationFields = {
+  factory_coins: z.array(addressInput).min(2).max(8),
+  factory_gauge: addressInput,
+  factory_implementation: addressInput.optional().describe("stable-ng"),
+  pool_version: z.string().max(32).optional().describe("twocrypto-ng"),
+};
+const CONFIRMATION = "Omit first; then quote_query.resume's decoded factory values, unchanged";
+const confirmationInput = z.object(confirmationFields).optional().describe(CONFIRMATION);
+const claimConfirmationInput = z
+  .object({
+    ...confirmationFields,
+    reward_tokens: z.array(addressInput).max(MAX_GAUGE_REWARDS).optional().describe("reward_token_0..reward_count-1"),
+  })
+  .optional()
+  .describe(CONFIRMATION);
+type Confirmation = z.output<typeof claimConfirmationInput>;
 
 export const prepareCurveDepositSchema = z.object({
   chain_id: chainInput,
@@ -93,6 +116,7 @@ export const prepareCurveDepositSchema = z.object({
     .default(false)
     .describe("Also stake min_mint_amount of the new LP in the gauge; only staked LP earns CRV and gauge rewards"),
   quoted_lp_amount: baseUnits.optional().describe("Omit first; then the wallet-decoded quoted_lp_amount, LP base units"),
+  confirmation: confirmationInput,
 });
 
 export const prepareCurveGaugeSchema = z.object({
@@ -100,6 +124,7 @@ export const prepareCurveGaugeSchema = z.object({
   pool: poolInput,
   sender: senderInput,
   amount: positiveBaseUnits.describe("LP amount, base units (18 decimals)"),
+  confirmation: confirmationInput,
 });
 
 export const prepareCurveRewardsClaimSchema = z.object({
@@ -108,6 +133,7 @@ export const prepareCurveRewardsClaimSchema = z.object({
   sender: senderInput,
   crv: z.boolean().default(true).describe("Mint gauge CRV through the Minter"),
   extra_rewards: z.boolean().default(true).describe("Claim the gauge's extra reward tokens"),
+  confirmation: claimConfirmationInput,
 });
 
 export const prepareCurveWithdrawSchema = z.object({
@@ -126,6 +152,7 @@ export const prepareCurveWithdrawSchema = z.object({
     .optional()
     .describe("Without coin: the wallet-decoded quoted_balance_<i> values in coin order, coin base units"),
   quoted_lp_total_supply: baseUnits.optional().describe("Without coin: the wallet-decoded lp_total_supply, LP base units"),
+  confirmation: confirmationInput,
 });
 
 // ---------------------------------------------------------------------------
@@ -133,16 +160,75 @@ export const prepareCurveWithdrawSchema = z.object({
 
 type PoolContext = Awaited<ReturnType<typeof poolContext>>;
 
+/** Every plan targets the caller's own pool argument; the API entry only supplies its coins and gauge. */
 async function poolContext(pool: Address, fetcher: Fetcher) {
-  const found = await supportedPool(pool, fetcher);
+  const found = await supportedPool(pool, fetcher, false);
   return {
     type: found.type,
-    pool: found.summary.pool,
+    pool,
     name: found.summary.name,
     coins: found.coins,
     gauge: found.summary.gauge,
-    rewards: rewardTokens(found.entry).map((reward) => reward.token),
   };
+}
+
+function notConfirmed(ctx: PoolContext, message: string, mismatched: string[]) {
+  return new ServiceError("curve_pool_not_confirmed", `${message} Nothing was prepared.`, {
+    pool: ctx.pool,
+    argument: "confirmation",
+    mismatched,
+    retryable: false,
+  });
+}
+
+function sameAddresses(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((value, index) => value.toLowerCase() === b[index]!.toLowerCase());
+}
+
+function confirmationMismatches(ctx: PoolContext, confirmation: NonNullable<Confirmation>): string[] {
+  const mismatched: string[] = [];
+  if (!sameAddresses(confirmation.factory_coins, ctx.coins)) mismatched.push("factory_coins");
+  if (confirmation.factory_gauge !== (ctx.gauge ?? zeroAddress)) mismatched.push("factory_gauge");
+  const implementation = CURVE_DEPLOYMENT.stable_ng.plain_implementation;
+  if (ctx.type === "stable_ng" && confirmation.factory_implementation !== implementation) {
+    mismatched.push("factory_implementation");
+  }
+  return mismatched;
+}
+
+function requireTestedVersion(ctx: PoolContext, version: string | undefined) {
+  if (ctx.type !== "twocrypto_ng" || (TWOCRYPTO_NG_VERSIONS as readonly string[]).includes(version ?? "")) return;
+  if (version === undefined) throw notConfirmed(ctx, "confirmation.pool_version is missing; copy the decoded pool_version.", ["pool_version"]);
+  throw new ServiceError(
+    "unsupported_curve_pool_type",
+    `Pool ${ctx.pool} is twocrypto-ng ${version}, a build these plans have not been tested against (tested: ${TWOCRYPTO_NG_VERSIONS.join(", ")}). Nothing was prepared; pick another pool.`,
+    { pool: ctx.pool, pool_version: version, supported_versions: TWOCRYPTO_NG_VERSIONS, retryable: false },
+  );
+}
+
+/**
+ * The server-enforced half of the on-chain confirmation: no plan is built
+ * unless the pinned factory's record, decoded by the user's wallet, names the
+ * same coins, gauge and implementation the plan is about to use. Expected
+ * values are deliberately not echoed, so a mismatch cannot be "fixed" by copying.
+ */
+function requireConfirmed(ctx: PoolContext, confirmation: Confirmation) {
+  if (confirmation === undefined) {
+    throw notConfirmed(
+      ctx,
+      "confirmation is missing. Call first without it (and without quoted values), run quote_query.read_calls_reference through wallet_batch_eth_call, and pass the decoded values quote_query.resume names.",
+      ["confirmation"],
+    );
+  }
+  const mismatched = confirmationMismatches(ctx, confirmation);
+  if (mismatched.length > 0) {
+    throw notConfirmed(
+      ctx,
+      `The pinned factory's ${mismatched.join(", ")} for ${ctx.pool} do not match the pool Curve's API describes. If they were copied unchanged from the wallet, the API data is wrong: stop and do not act on this pool.`,
+      mismatched,
+    );
+  }
+  requireTestedVersion(ctx, confirmation.pool_version);
 }
 
 function poolAbi(type: CurvePoolType): Abi {
@@ -183,6 +269,29 @@ function minimum(quoted: bigint, slippageBps: number): bigint {
   return (quoted * (BPS - BigInt(slippageBps))) / BPS;
 }
 
+/**
+ * Curve pools take no deadline, so the minimum is a plan's only protection:
+ * a zero quote or a minimum rounded to zero is refused rather than signed.
+ */
+function guardedMinimum(quoted: bigint, slippageBps: number, argument: string): bigint {
+  if (quoted === 0n) {
+    throw new ServiceError(
+      "invalid_quote",
+      `${argument} is 0 for a positive amount, which would leave the plan with no minimum. Re-run the quote and copy the decoded value unchanged; if the pool really quotes 0, do not proceed.`,
+      { argument, retryable: false },
+    );
+  }
+  const result = minimum(quoted, slippageBps);
+  if (result === 0n) {
+    throw new ServiceError(
+      "invalid_slippage",
+      `slippage_bps ${slippageBps} reduces the minimum from ${argument} to 0, which would leave the plan with no minimum. Lower slippage_bps or use a larger amount.`,
+      { argument: "slippage_bps", retryable: false },
+    );
+  }
+  return result;
+}
+
 function identityReads(ctx: PoolContext) {
   return poolReads(ctx.type, ctx.pool, ctx.coins, ctx.gauge);
 }
@@ -213,15 +322,29 @@ function poolBrief(ctx: PoolContext) {
   };
 }
 
-const CHECKS_RULE =
-  "Every check must hold (compare addresses case-insensitively); if one fails the pool is not what Curve's API reports, so stop.";
+function decodedOf(id: string) {
+  return `<wallet_batch_eth_call result ${id}, decoded>`;
+}
+
+/** The resume value for `confirmation`: the factory record the server compares before building a plan. */
+function confirmationResume(ctx: PoolContext, rewards = false) {
+  return {
+    factory_coins: decodedOf("factory_coins"),
+    factory_gauge: decodedOf("factory_gauge"),
+    ...(ctx.type === "stable_ng"
+      ? { factory_implementation: decodedOf("factory_implementation") }
+      : { pool_version: decodedOf("pool_version") }),
+    ...(rewards ? { reward_tokens: "<decoded reward_token_0 .. reward_token_(reward_count-1), in order>" } : {}),
+  };
+}
 
 function quotePhase(
   tool: string,
   request: Record<string, unknown>,
   ctx: PoolContext,
   calls: readonly ReadCall[],
-  resume: Record<string, string | string[]>,
+  resume: Record<string, unknown>,
+  rewards = false,
 ) {
   const identity = identityReads(ctx);
   return {
@@ -240,8 +363,8 @@ function quotePhase(
       resume: {
         tool,
         preserve_original_arguments: true,
-        arguments: resume,
-        instruction: `${CHECKS_RULE} Copy each decoded uint256 as a decimal string unchanged; this tool applies slippage_bps itself.`,
+        arguments: { ...resume, confirmation: confirmationResume(ctx, rewards) },
+        instruction: `${CHECKS_RULE} Copy each decoded value unchanged (uint256 as a decimal string). This tool applies slippage_bps itself and refuses the plan unless confirmation matches the pool.`,
       },
     },
     wallet_handoff: {
@@ -250,8 +373,11 @@ function quotePhase(
   };
 }
 
-function decodedOf(id: string) {
-  return `<wallet_batch_eth_call result ${id}, decoded>`;
+const VALIDATE = "Pass onchain_validation.read_calls_reference unchanged as wallet_batch_eth_call's reference argument.";
+
+/** Fresh-quote rule for a plan's validation bundle: a stale quote is wrong in either direction. */
+function requoteRule(fresh: string, relayed: string) {
+  return `Compare the fresh ${fresh} with ${relayed}: if it differs by more than slippage_bps in either direction, prepare again with the fresh quote. Lower means the plan reverts; far higher means the relayed quote was wrong and the minimum is too loose. Never widen slippage instead.`;
 }
 
 const NO_DEADLINE =
@@ -310,15 +436,9 @@ function stakeSteps(ctx: PoolContext, gauge: Address, amount: bigint): Execution
 }
 
 function depositPlan(input: DepositInput, ctx: PoolContext, amounts: bigint[], gauge: Address | null) {
+  requireConfirmed(ctx, input.confirmation);
   const quoted = BigInt(input.quoted_lp_amount!);
-  const minMint = minimum(quoted, input.slippage_bps);
-  if (gauge !== null && minMint === 0n) {
-    throw new ServiceError(
-      "invalid_slippage",
-      "stake needs a positive min_mint_amount to stake, but slippage_bps reduces it to 0. Lower slippage_bps or stake later with prepare_curve_gauge_stake.",
-      { retryable: false },
-    );
-  }
+  const minMint = guardedMinimum(quoted, input.slippage_bps, "quoted_lp_amount");
   const funded = ctx.coins.flatMap((coin, index) => (amounts[index]! > 0n ? [{ coin, amount: amounts[index]! }] : []));
   const steps = [
     ...funded.map(({ coin, amount }) => approval(coin, ctx.pool, amount)),
@@ -358,7 +478,7 @@ function depositPlan(input: DepositInput, ctx: PoolContext, amounts: bigint[], g
         input.sender,
       ),
       checks: identity.checks,
-      instruction: `Pass onchain_validation.read_calls_reference unchanged as wallet_batch_eth_call's reference argument. ${CHECKS_RULE} coin_balance_<n> covers the deposited coins in order and must cover each amount. If the fresh quoted_lp_amount is below min_mint_amount the deposit reverts: re-quote rather than widening slippage.`,
+      instruction: `${VALIDATE} ${CHECKS_RULE} coin_balance_<n> covers the deposited coins in order and must cover each amount. ${requoteRule("quoted_lp_amount", "details.quoted_lp_amount")}`,
     },
   });
   return { ...plan, jurisdiction: curveJurisdiction(depositedCoins(ctx, amounts), "sell") };
@@ -387,27 +507,22 @@ export async function prepareCurveDeposit(raw: z.input<typeof prepareCurveDeposi
 
 type GaugeInput = z.output<typeof prepareCurveGaugeSchema>;
 
-function gaugeChecks(ctx: PoolContext, gauge: Address) {
-  return {
-    reads: [
-      read("gauge_lp_token", gauge, CURVE_GAUGE_ABI, "lp_token"),
-      read("gauge_is_killed", gauge, CURVE_GAUGE_ABI, "is_killed"),
-    ],
-    checks: [{ call_id: "gauge_lp_token", equals: ctx.pool }],
-  };
-}
-
 async function gaugeAction(raw: z.input<typeof prepareCurveGaugeSchema>, fetcher: Fetcher, stake: boolean) {
   const input: GaugeInput = prepareCurveGaugeSchema.parse(raw);
   const ctx = await poolContext(input.pool, fetcher);
   const gauge = requireGauge(ctx, stake ? "a gauge stake" : "a gauge unstake");
+  const tool = stake ? "prepare_curve_gauge_stake" : "prepare_curve_gauge_unstake";
+  const request = { chain_id: CURVE_CHAIN_ID, pool: ctx.pool, sender: input.sender, amount: input.amount };
+  const jurisdiction = curveJurisdiction([ctx.pool], stake ? "sell" : "buy");
+  if (input.confirmation === undefined) return { ...quotePhase(tool, request, ctx, [], {}), jurisdiction };
+  requireConfirmed(ctx, input.confirmation);
   const amount = BigInt(input.amount);
-  const { reads, checks } = gaugeChecks(ctx, gauge);
+  const identity = identityReads(ctx);
   const plan = preparedUiAction({
     action: stake ? "curve_gauge_stake" : "curve_gauge_unstake",
     chainId: CURVE_CHAIN_ID,
     sender: input.sender,
-    request: { chain_id: CURVE_CHAIN_ID, pool: ctx.pool, sender: input.sender, amount: input.amount },
+    request,
     steps: stake ? stakeSteps(ctx, gauge, amount) : [execution(gauge, GAUGE_WRITE_ABI, "withdraw", [amount])],
     atomicBatchRequired: stake,
     details: { protocol: "curve", pool: poolBrief(ctx), ...gaugeDetails(stake) },
@@ -415,21 +530,21 @@ async function gaugeAction(raw: z.input<typeof prepareCurveGaugeSchema>, fetcher
       status: "not_executed",
       read_calls: bundle(
         [
-          ...reads,
+          ...identity.calls,
           read("lp_balance", ctx.pool, CURVE_POOL_ABI, "balanceOf", [input.sender]),
           read("gauge_balance", gauge, CURVE_GAUGE_ABI, "balanceOf", [input.sender]),
         ],
         input.sender,
       ),
-      checks,
-      instruction: `Pass onchain_validation.read_calls_reference unchanged as wallet_batch_eth_call's reference argument. ${CHECKS_RULE} ${
+      checks: identity.checks,
+      instruction: `${VALIDATE} ${CHECKS_RULE} ${
         stake
           ? "lp_balance must cover amount. If gauge_is_killed is true the gauge earns no CRV: say so before authorizing."
           : "gauge_balance must cover amount."
       }`,
     },
   });
-  return { ...plan, jurisdiction: curveJurisdiction([ctx.pool], stake ? "sell" : "buy") };
+  return { ...plan, jurisdiction };
 }
 
 function gaugeDetails(stake: boolean) {
@@ -461,7 +576,31 @@ function claimSteps(input: ClaimInput, gauge: Address): ExecutionPlanStepInput[]
   ];
 }
 
-function claimReads(input: ClaimInput, ctx: PoolContext, gauge: Address): ReadCall[] {
+/** The gauge's own reward list, read so the claim describes what claim_rewards really pays. */
+function rewardListReads(gauge: Address): ReadCall[] {
+  return [
+    read("reward_count", gauge, CURVE_GAUGE_ABI, "reward_count"),
+    ...Array.from({ length: MAX_GAUGE_REWARDS }, (_, index) =>
+      read(`reward_token_${index}`, gauge, CURVE_GAUGE_ABI, "reward_tokens", [BigInt(index)]),
+    ),
+  ];
+}
+
+/** Extra reward tokens from the wallet-decoded gauge list; Curve's API list is not used for a plan. */
+function confirmedRewards(input: ClaimInput, ctx: PoolContext): Address[] {
+  if (!input.extra_rewards) return [];
+  const listed = input.confirmation?.reward_tokens;
+  if (listed === undefined) {
+    throw notConfirmed(
+      ctx,
+      "confirmation.reward_tokens is missing; with extra_rewards it must carry the decoded reward_token_0 .. reward_token_(reward_count-1).",
+      ["reward_tokens"],
+    );
+  }
+  return [...new Set(listed)].filter((token) => token !== zeroAddress);
+}
+
+function claimReads(input: ClaimInput, ctx: PoolContext, gauge: Address, rewards: readonly Address[]): ReadCall[] {
   const crv = input.crv
     ? [
         read("claimable_crv", gauge, CURVE_GAUGE_ABI, "claimable_tokens", [input.sender]),
@@ -470,33 +609,47 @@ function claimReads(input: ClaimInput, ctx: PoolContext, gauge: Address): ReadCa
     : [];
   const extra = input.extra_rewards
     ? [
-        read("reward_count", gauge, CURVE_GAUGE_ABI, "reward_count"),
-        ...ctx.rewards.map((token) =>
+        ...rewardListReads(gauge),
+        ...rewards.map((token) =>
           read(`claimable_reward_${token}`, gauge, CURVE_GAUGE_ABI, "claimable_reward", [input.sender, token]),
         ),
       ]
     : [];
-  return [...gaugeChecks(ctx, gauge).reads, ...crv, ...extra];
+  return [...identityReads(ctx).calls, ...crv, ...extra];
 }
 
-export async function prepareCurveRewardsClaim(
-  raw: z.input<typeof prepareCurveRewardsClaimSchema>,
-  fetcher: Fetcher = fetch,
-) {
+function parseClaim(raw: z.input<typeof prepareCurveRewardsClaimSchema>): ClaimInput {
   const input = prepareCurveRewardsClaimSchema.parse(raw);
   if (!input.crv && !input.extra_rewards) {
     throw new ServiceError("invalid_input", "crv and extra_rewards are both false, so there is nothing to claim. Set at least one to true.", {
       retryable: false,
     });
   }
+  return input;
+}
+
+export async function prepareCurveRewardsClaim(
+  raw: z.input<typeof prepareCurveRewardsClaimSchema>,
+  fetcher: Fetcher = fetch,
+) {
+  const input = parseClaim(raw);
   const ctx = await poolContext(input.pool, fetcher);
   const gauge = requireGauge(ctx, "a reward claim");
-  const tokens = [...(input.crv ? [CURVE_DEPLOYMENT.crv] : []), ...(input.extra_rewards ? ctx.rewards : [])];
+  const request = { chain_id: CURVE_CHAIN_ID, pool: ctx.pool, sender: input.sender, crv: input.crv, extra_rewards: input.extra_rewards };
+  if (input.confirmation === undefined) {
+    // The received tokens are known only from the gauge's own list, so the
+    // jurisdiction block arrives with the plan.
+    const reads = input.extra_rewards ? rewardListReads(gauge) : [];
+    return quotePhase("prepare_curve_rewards_claim", request, ctx, reads, {}, input.extra_rewards);
+  }
+  requireConfirmed(ctx, input.confirmation);
+  const rewards = confirmedRewards(input, ctx);
+  const tokens = [...(input.crv ? [CURVE_DEPLOYMENT.crv] : []), ...rewards];
   const plan = preparedUiAction({
     action: "curve_rewards_claim",
     chainId: CURVE_CHAIN_ID,
     sender: input.sender,
-    request: { chain_id: CURVE_CHAIN_ID, pool: ctx.pool, sender: input.sender, crv: input.crv, extra_rewards: input.extra_rewards },
+    request,
     steps: claimSteps(input, gauge),
     details: {
       protocol: "curve",
@@ -507,9 +660,9 @@ export async function prepareCurveRewardsClaim(
     },
     onchainValidation: {
       status: "not_executed",
-      read_calls: bundle(claimReads(input, ctx, gauge), input.sender),
-      checks: gaugeChecks(ctx, gauge).checks,
-      instruction: `Pass onchain_validation.read_calls_reference unchanged as wallet_batch_eth_call's reference argument. ${CHECKS_RULE} A failing gauge_type read means the gauge is not in the GaugeController and Minter.mint reverts: prepare again with crv=false. Zero claimable amounts succeed and move nothing, so there is no reason to spend gas on them.`,
+      read_calls: bundle(claimReads(input, ctx, gauge, rewards), input.sender),
+      checks: identityReads(ctx).checks,
+      instruction: `${VALIDATE} ${CHECKS_RULE} A failing gauge_type read means the gauge is not in the GaugeController and Minter.mint reverts: prepare again with crv=false. If reward_token_0 .. reward_token_(reward_count-1) differ from confirmation.reward_tokens, prepare again with the fresh list. Zero claimable amounts succeed and move nothing, so there is no reason to spend gas on them.`,
     },
   });
   return { ...plan, jurisdiction: curveJurisdiction(tokens, "buy") };
@@ -541,7 +694,10 @@ function rejectMismatchedQuote(input: WithdrawInput, index: number | null) {
 }
 
 function withdrawRequest(input: WithdrawInput, ctx: PoolContext) {
-  return { ...input, chain_id: CURVE_CHAIN_ID, pool: ctx.pool };
+  // confirmation is compared, not echoed: it must equal the pool brief anyway.
+  const request: Partial<WithdrawInput> = { ...input, chain_id: CURVE_CHAIN_ID, pool: ctx.pool };
+  delete request.confirmation;
+  return request;
 }
 
 function withdrawQuoteReads(input: WithdrawInput, ctx: PoolContext, index: number | null): ReadCall[] {
@@ -552,7 +708,7 @@ function withdrawQuoteReads(input: WithdrawInput, ctx: PoolContext, index: numbe
   return ctx.coins.map((_, i) => poolRead(ctx, `quoted_balance_${i}`, "balances", [BigInt(i)]));
 }
 
-function withdrawResume(ctx: PoolContext, index: number | null): Record<string, string | string[]> {
+function withdrawResume(ctx: PoolContext, index: number | null): Record<string, unknown> {
   if (index !== null) return { quoted_coin_amount: decodedOf("quoted_coin_amount") };
   return {
     quoted_balances: ctx.coins.map((_, i) => decodedOf(`quoted_balance_${i}`)),
@@ -562,7 +718,10 @@ function withdrawResume(ctx: PoolContext, index: number | null): Record<string, 
 
 /**
  * Mirrors each pool's remove_liquidity: amount × balance / supply, rounded
- * down, with twocrypto-ng burning one wei less unless the whole supply goes.
+ * down. For twocrypto-ng the share is taken from one wei less LP unless the
+ * whole supply goes: v2.0.0 and v2.1.0 pay exactly that, and v2.1.0d and
+ * v3.0.0 pay up to one wei more (simulated at block 26559079), so the expected
+ * amount is never above what the pool pays.
  */
 function balancedAmounts(input: WithdrawInput, ctx: PoolContext): bigint[] {
   const balances = input.quoted_balances!.map(BigInt);
@@ -581,7 +740,12 @@ function balancedAmounts(input: WithdrawInput, ctx: PoolContext): bigint[] {
 
 function withdrawMinimums(input: WithdrawInput, ctx: PoolContext, index: number | null) {
   const expected = index === null ? balancedAmounts(input, ctx) : [BigInt(input.quoted_coin_amount!)];
-  return { expected, minimums: expected.map((amount) => minimum(amount, input.slippage_bps)) };
+  const argument = (i: number) =>
+    index === null ? `the share of quoted_balances[${i}] for lp_amount` : "quoted_coin_amount";
+  return {
+    expected,
+    minimums: expected.map((amount, i) => guardedMinimum(amount, input.slippage_bps, argument(i))),
+  };
 }
 
 function removeCall(input: WithdrawInput, ctx: PoolContext, index: number | null, minimums: bigint[]) {
@@ -594,6 +758,7 @@ function removeCall(input: WithdrawInput, ctx: PoolContext, index: number | null
 }
 
 function withdrawPlan(input: WithdrawInput, ctx: PoolContext, index: number | null, gauge: Address | null) {
+  requireConfirmed(ctx, input.confirmation);
   const { expected, minimums } = withdrawMinimums(input, ctx, index);
   const received = index === null ? ctx.coins : [ctx.coins[index]!];
   const identity = identityReads(ctx);
@@ -626,7 +791,7 @@ function withdrawPlan(input: WithdrawInput, ctx: PoolContext, index: number | nu
       status: "not_executed",
       read_calls: bundle([...identity.calls, holding, ...withdrawQuoteReads(input, ctx, index)], input.sender),
       checks: identity.checks,
-      instruction: `Pass onchain_validation.read_calls_reference unchanged as wallet_batch_eth_call's reference argument. ${CHECKS_RULE} ${holding.id} must cover lp_amount${gauge === null ? "; if it is short the LP is probably staked, so prepare again with unstake_first=true" : ""}. If fresh quotes fall below min_amounts the withdrawal reverts: re-quote rather than widening slippage.`,
+      instruction: `${VALIDATE} ${CHECKS_RULE} ${holding.id} must cover lp_amount${gauge === null ? "; if it is short the LP is probably staked, so prepare again with unstake_first=true" : ""}. ${index === null ? requoteRule("quoted_balance_<i> values", "the quoted_balances passed") : requoteRule("quoted_coin_amount", "details.quoted_amounts")}`,
     },
   });
   return { ...plan, jurisdiction: curveJurisdiction(received, "buy") };

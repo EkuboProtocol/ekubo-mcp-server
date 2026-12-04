@@ -25,6 +25,23 @@ const GAUGE_CONTROLLER = "0x2F50D538606Fa9EDD2B11E2446BEb18C9D5846bB";
 const SENDER = "0x1111111111111111111111111111111111111111";
 const UNLISTED = "0x2222222222222222222222222222222222222222";
 const MAX_UINT256 = ((1n << 256n) - 1n).toString();
+const STABLE_NG_IMPLEMENTATION = "0xDCc91f930b42619377C200BA05b7513f2958b202";
+// The wallet-decoded factory record each plan-producing call must carry back.
+const PYUSD_CONFIRMED = {
+  factory_coins: [PYUSD, CRVUSD],
+  factory_gauge: PYUSD_GAUGE,
+  factory_implementation: STABLE_NG_IMPLEMENTATION,
+};
+const TWOCRYPTO_CONFIRMED = { factory_coins: [CRVUSD, CBBTC], factory_gauge: TWOCRYPTO_GAUGE, pool_version: "v2.1.0" };
+const SMALL_CONFIRMED = {
+  factory_coins: ["0xd6759a4A3C9B89E2DE9250bdbb4d03Ac5bf7847d", "0x7f39C581F595B53c5cb19bD0b3f8dA6c935E2Ca0"],
+  factory_gauge: "0x0000000000000000000000000000000000000000",
+  factory_implementation: STABLE_NG_IMPLEMENTATION,
+};
+function confirmed(pool: string = PYUSD_POOL, rewards?: string[]) {
+  const base = pool === TWOCRYPTO_POOL ? TWOCRYPTO_CONFIRMED : pool === SMALL_POOL ? SMALL_CONFIRMED : PYUSD_CONFIRMED;
+  return rewards === undefined ? base : { ...base, reward_tokens: rewards };
+}
 const NOW = 1_800_000_000_000;
 
 // Independent declarations: the test must not validate the module against itself.
@@ -160,6 +177,11 @@ async function quoteCalls(result: Json) {
   return new Map<string, Json>(bundle.calls.map((entry: Json) => [entry.id, entry]));
 }
 
+/** Stored execution plans; read bundles are stored too, so plans are told apart by their steps. */
+function storedPlans() {
+  return [...store.entries.values()].filter((entry) => entry.value.includes('"ordered_steps"')).length;
+}
+
 function decode(step: Json, abi: readonly unknown[]) {
   return { to: getAddress(step.transaction.to), ...decodeFunctionData({ abi: abi as never, data: step.transaction.data }) } as Json;
 }
@@ -201,6 +223,7 @@ describe("Curve preparation tools are discoverable", () => {
 
 describe("prepare_curve_deposit", () => {
   const args = { pool: PYUSD_POOL, sender: SENDER, amounts: ["1000000000", "1000000000000000000000"], slippage_bps: 50 };
+  const confirmation = confirmed();
 
   it("returns a quote bundle first: on-chain identity checks plus calc_token_amount", async () => {
     fetchSpy = curveApi();
@@ -214,8 +237,10 @@ describe("prepare_curve_deposit", () => {
     expect(calls.has("factory_implementation")).toBe(true);
     const content = result.structuredContent;
     expect(content.quote_query.resume).toMatchObject({ tool: "prepare_curve_deposit", preserve_original_arguments: true });
-    expect(Object.keys(content.quote_query.resume.arguments)).toEqual(["quoted_lp_amount"]);
+    expect(Object.keys(content.quote_query.resume.arguments)).toEqual(["quoted_lp_amount", "confirmation"]);
+    expect(Object.keys(content.quote_query.resume.arguments.confirmation)).toEqual(["factory_coins", "factory_gauge", "factory_implementation"]);
     expect(content.quote_query.checks).toContainEqual({ call_id: "gauge_lp_token", equals: PYUSD_POOL });
+    expect(content.quote_query.checks).toContainEqual({ call_id: "factory_gauge", equals: PYUSD_GAUGE });
     expect(content.jurisdiction.assets.map((asset: Json) => getAddress(asset.token))).toEqual([PYUSD, CRVUSD]);
   });
 
@@ -223,7 +248,7 @@ describe("prepare_curve_deposit", () => {
     fetchSpy = curveApi();
     const quoted = 1984256076430074898056n;
     const min = (quoted * 9950n) / 10000n;
-    const result = await call("prepare_curve_deposit", { ...args, stake: true, quoted_lp_amount: quoted.toString() });
+    const result = await call("prepare_curve_deposit", { ...args, stake: true, quoted_lp_amount: quoted.toString(), confirmation });
     const steps = await plan(result);
     expect(steps.map((step) => step.kind)).toEqual([
       "approval", "approval", "execution", "allowance_cleanup", "allowance_cleanup", "approval", "execution", "allowance_cleanup",
@@ -250,7 +275,7 @@ describe("prepare_curve_deposit", () => {
 
   it("deposits one side only and leaves the LP unstaked by default", async () => {
     fetchSpy = curveApi();
-    const steps = await plan(await call("prepare_curve_deposit", { ...args, amounts: ["0", "5"], quoted_lp_amount: "5" }));
+    const steps = await plan(await call("prepare_curve_deposit", { ...args, amounts: ["0", "5"], quoted_lp_amount: "5", confirmation }));
     expect(steps.map((step) => step.kind)).toEqual(["approval", "execution", "allowance_cleanup"]);
     expect(decode(steps[0]!, erc20).to).toBe(CRVUSD);
     expect(decode(steps[1]!, stableNg).args).toEqual([[0n, 5n], 4n, SENDER]);
@@ -258,12 +283,12 @@ describe("prepare_curve_deposit", () => {
 
   it("honours slippage exactly at both boundaries", async () => {
     fetchSpy = curveApi();
-    const exact = await plan(await call("prepare_curve_deposit", { ...args, slippage_bps: 0, quoted_lp_amount: MAX_UINT256 }));
+    const exact = await plan(await call("prepare_curve_deposit", { ...args, slippage_bps: 0, quoted_lp_amount: MAX_UINT256, confirmation }));
     expect(decode(exact[2]!, stableNg).args[1]).toBe(BigInt(MAX_UINT256));
-    const loose = await plan(await call("prepare_curve_deposit", { ...args, slippage_bps: 10_000, quoted_lp_amount: "123" }));
-    expect(decode(loose[2]!, stableNg).args[1]).toBe(0n);
-    const staked = await call("prepare_curve_deposit", { ...args, slippage_bps: 10_000, stake: true, quoted_lp_amount: "123" });
-    expect(staked.structuredContent.error.code).toBe("invalid_slippage");
+    const loose = await plan(await call("prepare_curve_deposit", { ...args, slippage_bps: 1_000, quoted_lp_amount: "123", confirmation }));
+    expect(decode(loose[2]!, stableNg).args[1]).toBe(110n);
+    const zeroed = await call("prepare_curve_deposit", { ...args, slippage_bps: 1_000, stake: true, quoted_lp_amount: "1", confirmation });
+    expect(zeroed.structuredContent.error).toMatchObject({ code: "invalid_slippage", details: { argument: "slippage_bps" } });
     // Two plans, each with its validation read bundle; the refused call stored nothing.
     expect(store.entries.size).toBe(4);
   });
@@ -271,7 +296,7 @@ describe("prepare_curve_deposit", () => {
   it("encodes a twocrypto-ng deposit with the fixed two-coin array", async () => {
     fetchSpy = curveApi();
     const steps = await plan(
-      await call("prepare_curve_deposit", { ...args, pool: TWOCRYPTO_POOL, amounts: ["7", "9"], quoted_lp_amount: "10000", stake: true }),
+      await call("prepare_curve_deposit", { ...args, pool: TWOCRYPTO_POOL, amounts: ["7", "9"], quoted_lp_amount: "10000", stake: true, confirmation: confirmed(TWOCRYPTO_POOL) }),
     );
     expect(decode(steps[2]!, twocryptoNg)).toMatchObject({ to: TWOCRYPTO_POOL, functionName: "add_liquidity", args: [[7n, 9n], 9950n, SENDER] });
     expect(decode(steps[0]!, erc20).to).toBe(CRVUSD);
@@ -281,7 +306,7 @@ describe("prepare_curve_deposit", () => {
 
   it("prefixes a zero approval for a coin that needs an allowance reset", async () => {
     fetchSpy = curveApi({ big: usdtListing });
-    const steps = await plan(await call("prepare_curve_deposit", { ...args, quoted_lp_amount: "1000" }));
+    const steps = await plan(await call("prepare_curve_deposit", { ...args, quoted_lp_amount: "1000", confirmation: { ...confirmation, factory_coins: [USDT, CRVUSD] } }));
     expect(decode(steps[0]!, erc20)).toMatchObject({ to: USDT, args: [PYUSD_POOL, 0n] });
     expect(decode(steps[1]!, erc20)).toMatchObject({ to: USDT, args: [PYUSD_POOL, 1000000000n] });
   });
@@ -304,20 +329,38 @@ describe("prepare_curve_deposit", () => {
 });
 
 describe("prepare_curve_gauge_stake and prepare_curve_gauge_unstake", () => {
+  it("confirms the gauge through the factory first, with no plan", async () => {
+    fetchSpy = curveApi();
+    const result = await call("prepare_curve_gauge_stake", { pool: PYUSD_POOL, sender: SENDER, amount: "1" });
+    const calls = await quoteCalls(result);
+    expect(decode({ transaction: calls.get("factory_gauge") }, parseAbi(["function get_gauge(address) view returns (address)"]))).toMatchObject({
+      to: "0x6A8cbed756804B16E05E741eDaBd5cB544AE21bf",
+      args: [PYUSD_POOL],
+    });
+    expect(result.structuredContent.quote_query.checks).toContainEqual({ call_id: "factory_gauge", equals: PYUSD_GAUGE });
+    expect(Object.keys(result.structuredContent.quote_query.resume.arguments)).toEqual(["confirmation"]);
+    expect(storedPlans()).toBe(0);
+  });
+
   it("stakes an exact LP amount with approval and cleanup", async () => {
     fetchSpy = curveApi();
-    const result = await call("prepare_curve_gauge_stake", { pool: PYUSD_POOL, sender: SENDER, amount: MAX_UINT256 });
+    const result = await call("prepare_curve_gauge_stake", { pool: PYUSD_POOL, sender: SENDER, amount: MAX_UINT256, confirmation: confirmed() });
     const steps = await plan(result);
     expect(steps.map((step) => step.kind)).toEqual(["approval", "execution", "allowance_cleanup"]);
     expect(decode(steps[0]!, erc20)).toMatchObject({ to: PYUSD_POOL, args: [PYUSD_GAUGE, BigInt(MAX_UINT256)] });
     expect(decode(steps[1]!, gauge)).toMatchObject({ to: PYUSD_GAUGE, functionName: "deposit", args: [BigInt(MAX_UINT256)] });
-    expect(result.structuredContent.onchain_validation.checks).toEqual([{ call_id: "gauge_lp_token", equals: PYUSD_POOL }]);
+    expect(result.structuredContent.onchain_validation.checks).toEqual(
+      expect.arrayContaining([
+        { call_id: "factory_gauge", equals: PYUSD_GAUGE },
+        { call_id: "gauge_lp_token", equals: PYUSD_POOL },
+      ]),
+    );
     expect(result.structuredContent.jurisdiction.assets[0].token.toLowerCase()).toBe(PYUSD_POOL.toLowerCase());
   });
 
   it("unstakes with a single gauge withdraw", async () => {
     fetchSpy = curveApi();
-    const steps = await plan(await call("prepare_curve_gauge_unstake", { pool: TWOCRYPTO_POOL, sender: SENDER, amount: "1" }));
+    const steps = await plan(await call("prepare_curve_gauge_unstake", { pool: TWOCRYPTO_POOL, sender: SENDER, amount: "1", confirmation: confirmed(TWOCRYPTO_POOL) }));
     expect(steps).toHaveLength(1);
     expect(decode(steps[0]!, gauge)).toMatchObject({ to: TWOCRYPTO_GAUGE, functionName: "withdraw", args: [1n] });
   });
@@ -334,7 +377,7 @@ describe("prepare_curve_gauge_stake and prepare_curve_gauge_unstake", () => {
 describe("prepare_curve_rewards_claim", () => {
   it("mints CRV through the Minter and claims extra rewards", async () => {
     fetchSpy = curveApi();
-    const result = await call("prepare_curve_rewards_claim", { pool: PYUSD_POOL, sender: SENDER });
+    const result = await call("prepare_curve_rewards_claim", { pool: PYUSD_POOL, sender: SENDER, confirmation: confirmed(PYUSD_POOL, [YB, CRV]) });
     const steps = await plan(result);
     expect(decode(steps[0]!, minter)).toMatchObject({ to: MINTER, functionName: "mint", args: [PYUSD_GAUGE] });
     expect(decode(steps[1]!, gauge)).toMatchObject({ to: PYUSD_GAUGE, functionName: "claim_rewards" });
@@ -349,7 +392,7 @@ describe("prepare_curve_rewards_claim", () => {
 
   it("claims only extra rewards when crv is false", async () => {
     fetchSpy = curveApi();
-    const steps = await plan(await call("prepare_curve_rewards_claim", { pool: PYUSD_POOL, sender: SENDER, crv: false }));
+    const steps = await plan(await call("prepare_curve_rewards_claim", { pool: PYUSD_POOL, sender: SENDER, crv: false, confirmation: confirmed(PYUSD_POOL, [YB]) }));
     expect(steps.map((step) => decode(step, gauge).functionName)).toEqual(["claim_rewards"]);
   });
 
@@ -363,6 +406,7 @@ describe("prepare_curve_rewards_claim", () => {
 
 describe("prepare_curve_withdraw", () => {
   const base = { pool: PYUSD_POOL, sender: SENDER, lp_amount: "1000", slippage_bps: 100 };
+  const confirmation = confirmed();
 
   it("quotes a balanced withdrawal with pool balances and LP supply", async () => {
     fetchSpy = curveApi();
@@ -370,12 +414,12 @@ describe("prepare_curve_withdraw", () => {
     const calls = await quoteCalls(result);
     expect(decode({ transaction: calls.get("quoted_balance_1") }, stableNg)).toMatchObject({ functionName: "balances", args: [1n] });
     expect(calls.has("lp_total_supply")).toBe(true);
-    expect(Object.keys(result.structuredContent.quote_query.resume.arguments)).toEqual(["quoted_balances", "quoted_lp_total_supply"]);
+    expect(Object.keys(result.structuredContent.quote_query.resume.arguments)).toEqual(["quoted_balances", "quoted_lp_total_supply", "confirmation"]);
   });
 
   it("sets each minimum to balance × lp_amount / supply less slippage", async () => {
     fetchSpy = curveApi();
-    const result = await call("prepare_curve_withdraw", { ...base, quoted_balances: ["5000", "70000"], quoted_lp_total_supply: "10000" });
+    const result = await call("prepare_curve_withdraw", { ...base, quoted_balances: ["5000", "70000"], quoted_lp_total_supply: "10000", confirmation });
     const steps = await plan(result);
     expect(decode(steps[0]!, stableNg)).toMatchObject({ to: PYUSD_POOL, functionName: "remove_liquidity", args: [1000n, [495n, 6930n], SENDER] });
     expect(result.structuredContent.details).toMatchObject({ mode: "balanced", quoted_amounts: ["500", "7000"], min_amounts: ["495", "6930"] });
@@ -383,7 +427,7 @@ describe("prepare_curve_withdraw", () => {
 
   it("burns one wei less in the twocrypto-ng balanced formula, as the pool does", async () => {
     fetchSpy = curveApi();
-    const args = { ...base, pool: TWOCRYPTO_POOL, slippage_bps: 0, quoted_balances: ["10000", "20000"], quoted_lp_total_supply: "10000" };
+    const args = { ...base, pool: TWOCRYPTO_POOL, slippage_bps: 0, quoted_balances: ["10000", "20000"], quoted_lp_total_supply: "10000", confirmation: confirmed(TWOCRYPTO_POOL) };
     const steps = await plan(await call("prepare_curve_withdraw", args));
     expect(decode(steps[0]!, twocryptoNg).args).toEqual([1000n, [999n, 1998n], SENDER]);
     const whole = await plan(await call("prepare_curve_withdraw", { ...args, lp_amount: "10000" }));
@@ -395,7 +439,7 @@ describe("prepare_curve_withdraw", () => {
     const args = { ...base, coin: CRVUSD.toLowerCase(), unstake_first: true };
     const calls = await quoteCalls(await call("prepare_curve_withdraw", args));
     expect(decode({ transaction: calls.get("quoted_coin_amount") }, stableNg)).toMatchObject({ functionName: "calc_withdraw_one_coin", args: [1000n, 1n] });
-    const result = await call("prepare_curve_withdraw", { ...args, quoted_coin_amount: "10000" });
+    const result = await call("prepare_curve_withdraw", { ...args, quoted_coin_amount: "10000", confirmation });
     const steps = await plan(result);
     expect(decode(steps[0]!, gauge)).toMatchObject({ to: PYUSD_GAUGE, functionName: "withdraw", args: [1000n] });
     expect(decode(steps[1]!, stableNg)).toMatchObject({ functionName: "remove_liquidity_one_coin", args: [1000n, 1n, 9900n, SENDER] });
@@ -404,7 +448,7 @@ describe("prepare_curve_withdraw", () => {
 
   it("encodes a twocrypto-ng one-coin index as uint256", async () => {
     fetchSpy = curveApi();
-    const steps = await plan(await call("prepare_curve_withdraw", { ...base, pool: TWOCRYPTO_POOL, coin: CBBTC, quoted_coin_amount: "100" }));
+    const steps = await plan(await call("prepare_curve_withdraw", { ...base, pool: TWOCRYPTO_POOL, coin: CBBTC, quoted_coin_amount: "100", confirmation: confirmed(TWOCRYPTO_POOL) }));
     expect(decode(steps[0]!, twocryptoNg)).toMatchObject({ functionName: "remove_liquidity_one_coin", args: [1000n, 1n, 99n, SENDER] });
   });
 
@@ -412,8 +456,8 @@ describe("prepare_curve_withdraw", () => {
     ["a coin outside the pool", { coin: CBBTC }, "invalid_coin"],
     ["a one-coin quote without coin", { quoted_coin_amount: "1" }, "invalid_input"],
     ["balanced quotes with coin", { coin: PYUSD, quoted_balances: ["1", "2"] }, "invalid_input"],
-    ["an lp_amount above the quoted supply", { quoted_balances: ["1", "2"], quoted_lp_total_supply: "999" }, "invalid_quote"],
-    ["a balance list of the wrong length", { quoted_balances: ["1", "2", "3"], quoted_lp_total_supply: "10000" }, "invalid_quote"],
+    ["an lp_amount above the quoted supply", { quoted_balances: ["1", "2"], quoted_lp_total_supply: "999", confirmation: PYUSD_CONFIRMED }, "invalid_quote"],
+    ["a balance list of the wrong length", { quoted_balances: ["1", "2", "3"], quoted_lp_total_supply: "10000", confirmation: PYUSD_CONFIRMED }, "invalid_quote"],
     ["unstake_first with no gauge", { pool: SMALL_POOL, unstake_first: true }, "curve_pool_has_no_gauge"],
   ] as const) {
     it(`refuses ${label} without storing a plan`, async () => {
@@ -440,7 +484,10 @@ describe("Curve preparation input and upstream errors", () => {
     ["prepare_curve_deposit", { amounts: ["-1", "1"] }, "amounts"],
     ["prepare_curve_deposit", { amounts: [(1n << 256n).toString(), "1"] }, "uint256"],
     ["prepare_curve_deposit", { amounts: ["1"] }, "amounts"],
-    ["prepare_curve_deposit", { slippage_bps: 10_001 }, "slippage_bps"],
+    ["prepare_curve_deposit", { slippage_bps: 1_001 }, "slippage_bps"],
+    ["prepare_curve_withdraw", { slippage_bps: 10_000 }, "slippage_bps"],
+    ["prepare_curve_gauge_stake", { confirmation: { factory_coins: [PYUSD], factory_gauge: PYUSD_GAUGE } }, "factory_coins"],
+    ["prepare_curve_rewards_claim", { confirmation: { ...PYUSD_CONFIRMED, reward_tokens: ["YB"] } }, "reward_tokens"],
     ["prepare_curve_deposit", { slippage_bps: 0.5 }, "slippage_bps"],
     ["prepare_curve_deposit", { slippage_bps: undefined }, "slippage_bps"],
     ["prepare_curve_deposit", { quoted_lp_amount: "1e18" }, "quoted_lp_amount"],
@@ -497,9 +544,10 @@ describe("Curve preparation input and upstream errors", () => {
 
 describe("Curve plan handoff", () => {
   for (const [name, args] of [
-    ["prepare_curve_deposit", { pool: PYUSD_POOL, sender: SENDER, amounts: ["1", "1"], slippage_bps: 10, stake: true, quoted_lp_amount: "100000" }],
-    ["prepare_curve_rewards_claim", { pool: PYUSD_POOL, sender: SENDER }],
-    ["prepare_curve_withdraw", { pool: PYUSD_POOL, sender: SENDER, lp_amount: "1", slippage_bps: 10, coin: PYUSD, quoted_coin_amount: "1" }],
+    ["prepare_curve_deposit", { pool: PYUSD_POOL, sender: SENDER, amounts: ["1", "1"], slippage_bps: 10, stake: true, quoted_lp_amount: "100000", confirmation: PYUSD_CONFIRMED }],
+    ["prepare_curve_gauge_stake", { pool: PYUSD_POOL, sender: SENDER, amount: "1", confirmation: PYUSD_CONFIRMED }],
+    ["prepare_curve_rewards_claim", { pool: PYUSD_POOL, sender: SENDER, confirmation: { ...PYUSD_CONFIRMED, reward_tokens: [YB] } }],
+    ["prepare_curve_withdraw", { pool: PYUSD_POOL, sender: SENDER, lp_amount: "1", slippage_bps: 10, coin: PYUSD, quoted_coin_amount: "100", confirmation: PYUSD_CONFIRMED }],
   ] as const) {
     it(`${name}: the reference expires and a retry re-prepares identical unsigned bytes`, async () => {
       setSystemTime(new Date(NOW));

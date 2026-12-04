@@ -38,7 +38,7 @@ function tool<S extends z.ZodObject>(
 }
 
 const TWO_STEP =
-  "Two calls: the first returns quote_query.read_calls_reference for wallet_batch_eth_call; call again with its decoded values to get execution_plan_reference for wallet simulation.";
+  "Two calls: run the first result's quote_query.read_calls_reference with wallet_batch_eth_call, then call again adding the decoded values quote_query.resume names to get execution_plan_reference. confirmation must match the pool or no plan is built.";
 
 export const curveTools = [
   tool(
@@ -79,21 +79,21 @@ export const curveTools = [
   tool(
     "prepare_curve_gauge_stake",
     "Prepare staking Curve LP in its gauge",
-    "Prepare approve + gauge deposit of an LP amount (base units) for a stable-ng or twocrypto-ng Ethereum pool's gauge, with allowance cleanup. Returns execution_plan_reference for wallet simulation. Staked LP earns CRV and the gauge's extra rewards.",
+    `Prepare approve + gauge deposit of an LP amount (base units) for a stable-ng or twocrypto-ng Ethereum pool's gauge, with allowance cleanup. Staked LP earns CRV and the gauge's extra rewards. ${TWO_STEP}`,
     prepareCurveGaugeSchema,
     (input) => prepareCurveGaugeStake(input),
   ),
   tool(
     "prepare_curve_gauge_unstake",
     "Prepare unstaking Curve LP from its gauge",
-    "Prepare a gauge withdraw of an LP amount (base units) back to the sender's wallet for a stable-ng or twocrypto-ng Ethereum pool. Returns execution_plan_reference. Rewards are not claimed; use prepare_curve_rewards_claim, and prepare_curve_withdraw to turn LP into coins.",
+    `Prepare a gauge withdraw of an LP amount (base units) back to the sender's wallet for a stable-ng or twocrypto-ng Ethereum pool. Rewards are not claimed; use prepare_curve_rewards_claim, and prepare_curve_withdraw to turn LP into coins. ${TWO_STEP}`,
     prepareCurveGaugeSchema,
     (input) => prepareCurveGaugeUnstake(input),
   ),
   tool(
     "prepare_curve_rewards_claim",
     "Prepare a Curve gauge reward claim",
-    "Prepare claiming a stable-ng or twocrypto-ng Ethereum pool's gauge rewards: CRV emissions through Minter.mint(gauge) and extra reward tokens through claim_rewards. Returns execution_plan_reference plus a read bundle of claimable amounts. Merkl rewards stay with the merkl tools.",
+    `Prepare claiming a stable-ng or twocrypto-ng Ethereum pool's gauge rewards: CRV emissions through Minter.mint(gauge) and the extra reward tokens the gauge itself lists, through claim_rewards. Merkl rewards stay with the merkl tools. ${TWO_STEP}`,
     prepareCurveRewardsClaimSchema,
     (input) => prepareCurveRewardsClaim(input),
   ),

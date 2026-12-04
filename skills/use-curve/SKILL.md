@@ -26,21 +26,32 @@ pool may have one **gauge** where the LP token is staked.
 4. **Read the user's position** with `get_curve_position` and run its read
    bundle: `lp_balance` is unstaked LP, `gauge_balance` is staked LP, plus
    claimable CRV and extra rewards, all in base units.
+Every `prepare_curve_*` tool takes **two calls**. The first returns
+`quote_query.read_calls_reference`: run it through `wallet_batch_eth_call`,
+check it, then call the same tool again with the same arguments plus every
+value `quote_query.resume.arguments` names, copied unchanged from the decoded
+results. That always includes `confirmation`, the pinned factory's record of
+the pool (`factory_coins`, `factory_gauge`, and `factory_implementation` for
+stable-ng or `pool_version` for twocrypto-ng). The server builds no plan
+unless it matches the pool (`curve_pool_not_confirmed` otherwise: stop, the
+API data is wrong). Never invent or "fix" these values.
+
 5. **Deposit**, optionally staking in the same plan: `prepare_curve_deposit`
    with `amounts` in coin base units in `get_curve_pool` coin order (`0` skips
-   a coin), `slippage_bps`, and `stake: true` to stake. It is two calls:
-   the first returns `quote_query.read_calls_reference`; run it through
-   `wallet_batch_eth_call`, check it, then call again with the same arguments
-   plus `quoted_lp_amount` copied unchanged. Pass the returned
+   a coin), `slippage_bps`, and `stake: true` to stake. The second call adds
+   `quoted_lp_amount` and `confirmation`. Pass the returned
    `execution_plan_reference` to the wallet.
 6. **Stake LP already held** with `prepare_curve_gauge_stake` and an LP
-   `amount` in base units, usually the `lp_balance` from step 4.
+   `amount` in base units, usually the `lp_balance` from step 4; the second
+   call adds `confirmation`.
 7. **Claim** CRV and the gauge's extra reward tokens with
-   `prepare_curve_rewards_claim`.
+   `prepare_curve_rewards_claim`. With `extra_rewards`, `confirmation` also
+   carries `reward_tokens`: the decoded `reward_token_0` up to
+   `reward_token_(reward_count-1)`, which is what the gauge really pays.
 8. **Exit** with `prepare_curve_withdraw`: omit `coin` for every coin in
    proportion or name one coin, and set `unstake_first: true` to unstake staked
-   LP in the same plan. It is two calls, like the deposit. To unstake without
-   withdrawing, use `prepare_curve_gauge_unstake`.
+   LP in the same plan. To unstake without withdrawing, use
+   `prepare_curve_gauge_unstake`.
 
 Pass every `read_calls_reference` and `execution_plan_reference` unchanged to
 the wallet tools, run each plan's `onchain_validation` reads, simulate, and
@@ -82,9 +93,15 @@ rewards, and `prepare_merkl_claim` does not claim CRV.
 - Stop before staking if `gauge_is_killed` is true, or say plainly that the
   gauge pays no CRV. A pool with no gauge (`curve_pool_has_no_gauge`) cannot
   be staked, so nothing there earns gauge-only Merkl campaigns.
-- `slippage_bps` has no default. Use the user's number exactly; Curve pools
-  take no deadline, so the minimum is the only bound. Simulate immediately
-  before authorizing and re-quote after any revert; never widen on your own.
+- `slippage_bps` has no default and is capped at 1000. Use the user's number
+  exactly; Curve pools take no deadline, so the minimum is the only bound.
+  Zero quotes and minimums that round to zero are refused. Simulate
+  immediately before authorizing, and re-quote if the fresh quote differs from
+  the relayed one by more than `slippage_bps` in either direction or after any
+  revert; never widen on your own.
+- A one-coin withdrawal with `slippage_bps: 0` can revert on some
+  twocrypto-ng builds, whose `calc_withdraw_one_coin` runs a few ppm above the
+  real payout. That is a safe failure; allow a few bps.
 - `stake: true` stakes `min_mint_amount`, the quote less slippage. Any LP
   minted above it stays unstaked: read `get_curve_position` afterwards and
   stake the remaining `lp_balance` with `prepare_curve_gauge_stake`.

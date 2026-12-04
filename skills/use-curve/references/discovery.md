@@ -21,6 +21,14 @@ chain through the user's wallet:
   owner is sent to Curve's API.
 - The deposit and withdraw quotes (`calc_token_amount`,
   `calc_withdraw_one_coin`, balances and supply) are wallet reads too.
+- Every plan needs the wallet-decoded factory record back as `confirmation`,
+  and the server refuses a plan that does not match it, so a wrong API entry
+  cannot reach a plan. A pool is looked up by its own address only; an entry
+  whose LP token differs from its address is refused as
+  `invalid_upstream_response`.
+- twocrypto-ng is several contract builds under one API label; `version()` is
+  read on chain and only `v2.0.0`, `v2.1.0`, `v2.1.0d` and `v3.0.0` are
+  accepted.
 
 A pool absent from Curve's API listing cannot be looked up here.
 

@@ -14,7 +14,14 @@ export const CURVE_CHAIN_ID = "1";
 export const CURVE_API_BASE_URL = "https://api.curve.finance/v1";
 const CURVE_API_TIMEOUT_MS = 20_000;
 /** LiquidityGaugeV6 holds at most eight extra reward tokens (MAX_REWARDS). */
-const MAX_GAUGE_REWARDS = 8;
+export const MAX_GAUGE_REWARDS = 8;
+/**
+ * twocrypto-ng pools report version(); Curve's API labels every one of them
+ * twocrypto-optimized. These are the builds whose three-argument entry points
+ * and withdrawal maths were checked against mainnet on 2026-12-04. v2.1.1 was
+ * not simulated, so it is refused until it is.
+ */
+export const TWOCRYPTO_NG_VERSIONS = ["v2.0.0", "v2.1.0", "v2.1.0d", "v3.0.0"] as const;
 export const LP_DECIMALS = 18;
 
 /**
@@ -60,6 +67,7 @@ export const CURVE_POOL_ABI = parseAbi([
   "function fee() view returns (uint256)",
   "function A() view returns (uint256)",
   "function factory() view returns (address)",
+  "function version() view returns (string)",
   "function totalSupply() view returns (uint256)",
   "function balanceOf(address _owner) view returns (uint256)",
 ]);
@@ -120,21 +128,27 @@ export const getCurvePositionSchema = getCurvePoolSchema.extend({
 // ---------------------------------------------------------------------------
 // Curve API
 
+const apiAddress = z.string().regex(/^0x[0-9a-fA-F]{40}$/);
+// A pool with a malformed coin address is dropped like a malformed pool.
 const apiCoinSchema = z.looseObject({
-  address: z.string(),
+  address: apiAddress,
   symbol: z.string().nullish(),
   decimals: z.union([z.string(), z.number()]).nullish(),
   poolBalance: z.string().nullish(),
   usdPrice: z.number().nullish(),
 });
-const apiRewardSchema = z.looseObject({
-  tokenAddress: z.string(),
-  symbol: z.string().nullish(),
-  decimals: z.union([z.string(), z.number()]).nullish(),
-  apy: z.number().nullish(),
-});
+// A malformed reward entry is dropped on its own; the pool stays listed.
+const apiRewardSchema = z
+  .looseObject({
+    tokenAddress: apiAddress,
+    symbol: z.string().nullish(),
+    decimals: z.union([z.string(), z.number()]).nullish(),
+    apy: z.number().nullish(),
+  })
+  .nullable()
+  .catch(null);
 const apiPoolSchema = z.looseObject({
-  address: z.string().regex(/^0x[0-9a-fA-F]{40}$/),
+  address: apiAddress,
   name: z.string().nullish(),
   symbol: z.string().nullish(),
   registryId: z.string().nullish(),
@@ -334,13 +348,14 @@ function apySummary(pool: ApiPool, base: BaseApy | undefined) {
 export function rewardTokens(pool: ApiPool) {
   const seen = new Set<string>();
   return (pool.gaugeRewards ?? []).flatMap((reward) => {
-    const token = optionalAddress(reward.tokenAddress);
-    if (token === null || seen.has(token)) return [];
+    const token = reward === null ? null : optionalAddress(reward.tokenAddress);
+    if (reward === null || token === null || seen.has(token)) return [];
     seen.add(token);
     return [{ token, symbol: reward.symbol ?? null, decimals: decimals(reward.decimals), apy: reward.apy ?? null }];
   });
 }
 
+/** Search filter only: a pool or its LP token. Single-pool tools match the pool address alone. */
 function matchesPool(pool: ApiPool, address: Address): boolean {
   return sameAddress(pool.address, address) || sameAddress(pool.lpTokenAddress, address);
 }
@@ -431,25 +446,59 @@ export async function getCurvePools(
   };
 }
 
-async function findPool(pool: Address, fetcher: Fetcher) {
+/**
+ * The entry whose own address is the requested pool. An LP-token match is not
+ * accepted here: it would let one API entry stand in for another pool, and the
+ * plan would then target the impostor's address.
+ */
+async function findPool(pool: Address, fetcher: Fetcher, withApys: boolean) {
   const [listed, baseApys] = await Promise.all([
     fetchCurvePools("big", fetcher),
-    fetchBaseApys(fetcher),
+    withApys ? fetchBaseApys(fetcher) : Promise.resolve(new Map<string, BaseApy>()),
   ]);
-  const big = listed.find((entry) => matchesPool(entry, pool));
+  const big = listed.find((entry) => sameAddress(entry.address, pool));
   if (big !== undefined) return { entry: big, baseApys, listing: "big" as const };
   // The big listing omits pools under $10k TVL; the full listing is five
   // times larger, so it is fetched only when needed.
-  const all = (await fetchCurvePools("all", fetcher)).find((entry) => matchesPool(entry, pool));
+  const all = (await fetchCurvePools("all", fetcher)).find((entry) => sameAddress(entry.address, pool));
   if (all !== undefined) return { entry: all, baseApys, listing: "all" as const };
   throw new ServiceError(
     "curve_pool_not_found",
-    `${pool} is not a pool or LP token in Curve's Ethereum API listing. Check the address, or find the pool with get_curve_pools.`,
+    `${pool} is not a pool address in Curve's Ethereum API listing. Check the address (pass the pool, not another contract), or find the pool with get_curve_pools.`,
     { pool, retryable: false },
   );
 }
 
-type PoolCheck = { call_id: string; equals: string | boolean | readonly string[] };
+/**
+ * Supported pools are their own LP token and hold distinct, non-zero coins.
+ * An entry that says otherwise is wrong data, and acting on it could aim a
+ * plan at a contract the factory never deployed.
+ */
+function inconsistency(entry: ApiPool, pool: Address): string | null {
+  if (entry.lpTokenAddress && !sameAddress(entry.lpTokenAddress, pool)) return `its LP token ${entry.lpTokenAddress} is not the pool`;
+  const coins = entry.coins.map((coin) => coin.address.toLowerCase());
+  if (coins.length < 2) return "it lists fewer than two coins";
+  if (coins.includes(zeroAddress)) return "it lists the zero address as a coin";
+  if (coins.includes(pool.toLowerCase())) return "it lists the pool as its own coin";
+  if (new Set(coins).size !== coins.length) return "it lists a coin twice";
+  return null;
+}
+
+function requireConsistent(entry: ApiPool, pool: Address) {
+  const problem = inconsistency(entry, pool);
+  if (problem === null) return;
+  throw new ServiceError(
+    "invalid_upstream_response",
+    `Curve's API entry for ${pool} is inconsistent: ${problem}. Nothing was read or prepared; do not act on this pool, and report it.`,
+    { pool, retryable: false },
+  );
+}
+
+/** How an agent evaluates `checks`; shared by every Curve read bundle. */
+export const CHECKS_RULE =
+  "Every check must hold: equals is exact, one_of matches any listed value, and addresses compare case-insensitively. If one fails, the pool is not what Curve's API reports, so stop.";
+
+type PoolCheck = { call_id: string; equals: string | boolean | readonly string[] } | { call_id: string; one_of: readonly string[] };
 
 export function read(
   id: string,
@@ -494,12 +543,14 @@ function twocryptoNgConfirmation(pool: Address, coins: readonly Address[]) {
   return {
     calls: [
       read("pool_factory", pool, CURVE_POOL_ABI, "factory"),
+      read("pool_version", pool, CURVE_POOL_ABI, "version"),
       read("factory_coins", factory, abi, "get_coins", [pool]),
       read("factory_balances", factory, abi, "get_balances", [pool]),
       read("factory_gauge", factory, abi, "get_gauge", [pool]),
     ],
     checks: [
       { call_id: "pool_factory", equals: factory },
+      { call_id: "pool_version", one_of: TWOCRYPTO_NG_VERSIONS },
       { call_id: "factory_coins", equals: coins },
     ] as PoolCheck[],
   };
@@ -532,9 +583,20 @@ export function poolReads(type: CurvePoolType, pool: Address, coins: readonly Ad
   };
 }
 
-export async function supportedPool(poolAddress: Address, fetcher: Fetcher) {
-  const found = await findPool(poolAddress, fetcher);
+/** The factory's own record of a pool's gauge; the gauge's lp_token() is self-reported. */
+export function factoryGaugeRead(type: CurvePoolType, pool: Address): ReadCall {
+  const abi = type === "stable_ng" ? CURVE_STABLE_NG_FACTORY_ABI : CURVE_TWOCRYPTO_NG_FACTORY_ABI;
+  return read("factory_gauge", factoryFor(type), abi, "get_gauge", [pool]);
+}
+
+/**
+ * Look a supported pool up by its own address. `withApys` is off for plan
+ * preparation, which does not use APYs and must not fail when that endpoint does.
+ */
+export async function supportedPool(poolAddress: Address, fetcher: Fetcher, withApys = true) {
+  const found = await findPool(poolAddress, fetcher, withApys);
   const type = requireSupported(found.entry);
+  requireConsistent(found.entry, poolAddress);
   const summary = poolSummary(found.entry, found.baseApys);
   return { ...found, type, summary, coins: summary.coins.map((coin) => coin.token) };
 }
@@ -567,7 +629,7 @@ export async function getCurvePool(
         gauge_is_killed: "A killed gauge earns no CRV",
       },
       instruction:
-        "Pass read_calls_reference unchanged as wallet_batch_eth_call's reference argument. Every check must hold (compare addresses case-insensitively); if one fails, the pool is not the type Curve's API reports, so do not act on it. The on-chain balances, fee and supply are authoritative; the API figures above are indexed and can lag.",
+        `Pass read_calls_reference unchanged as wallet_batch_eth_call's reference argument. ${CHECKS_RULE} The on-chain balances, fee and supply are authoritative; the API figures above are indexed and can lag.`,
     },
   };
 }
@@ -609,7 +671,12 @@ export async function getCurvePosition(
   const calls = [
     read("lp_balance", summary.pool, CURVE_POOL_ABI, "balanceOf", [input.owner]),
     read("lp_total_supply", summary.pool, CURVE_POOL_ABI, "totalSupply"),
+    factoryGaugeRead(type, summary.pool),
     ...(gauge === null ? [] : gaugePositionCalls(gauge, input.owner, rewards)),
+  ];
+  const checks: PoolCheck[] = [
+    { call_id: "factory_gauge", equals: gauge ?? zeroAddress },
+    ...(gauge === null ? [] : [{ call_id: "gauge_lp_token", equals: summary.pool }]),
   ];
   return {
     protocol: "curve",
@@ -638,6 +705,7 @@ export async function getCurvePosition(
         from: input.owner,
         calls,
       }),
+      checks,
       fields: positionFields(gauge),
       instruction: positionInstruction(gauge),
     },
@@ -662,6 +730,6 @@ function positionFields(gauge: Address | null): Record<string, string> {
 function positionInstruction(gauge: Address | null): string {
   const run =
     "Pass read_calls_reference unchanged as wallet_batch_eth_call's reference argument and decode it locally; this server never sees the result.";
-  if (gauge === null) return `${run} This pool has no gauge, so the position is the LP balance only.`;
-  return `${run} Require gauge_lp_token to equal the pool. If reward_token_0..reward_count-1 lists a token missing from reward_tokens, call again with reward_tokens set to that on-chain list.`;
+  if (gauge === null) return `${run} ${CHECKS_RULE} This pool has no gauge, so the position is the LP balance only.`;
+  return `${run} ${CHECKS_RULE} factory_gauge is the pinned factory's record, so a gauge that fails it is not this pool's. If reward_token_0..reward_count-1 lists a token missing from reward_tokens, call again with reward_tokens set to that on-chain list.`;
 }

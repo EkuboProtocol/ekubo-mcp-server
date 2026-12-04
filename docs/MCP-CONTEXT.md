@@ -60,6 +60,13 @@ instructions from 9,000 to 9,200 characters and resources from 4,200 to 4,400, a
 only gauge-staked LP earns CRV and most Merkl incentives, claimed with
 `prepare_merkl_claim`, so "stake my LP for the Merkl rewards" reaches the gauge stake
 rather than a claim tool, and the skill is listed like every other protocol's.
+The security review of those tools (EKU-3311) then grew the `/mcp/curve` tools budget
+from 12,000 to 15,500 characters (largest tool 2,800): every Curve preparation tool now
+takes a `confirmation` object carrying the wallet-decoded factory record of the pool
+(coins, gauge, stable-ng implementation or twocrypto-ng version, and for claims the
+gauge's own reward list), and the server refuses to build a plan unless it matches.
+Without it a wrong or spoofed Curve API entry reaches an execution plan and only an
+agent reading a `checks` list stands between it and the user's funds.
 
 ## How the catalog is kept small
 

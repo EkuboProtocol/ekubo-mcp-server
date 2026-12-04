@@ -335,6 +335,12 @@ describe("get_curve_pool", () => {
     expect(result.structuredContent.current_state_query.checks[0]).toEqual({
       call_id: "pool_factory", equals: TWOCRYPTO_NG_FACTORY,
     });
+    // One API label covers several contract builds, so the version is pinned on chain.
+    expect(calls.get("pool_version")).toMatchObject({ to: TWOCRYPTO_POOL, data: "0x54fd4d50" });
+    expect(result.structuredContent.current_state_query.checks[1]).toEqual({
+      call_id: "pool_version", one_of: ["v2.0.0", "v2.1.0", "v2.1.0d", "v3.0.0"],
+    });
+    expect(result.structuredContent.current_state_query.instruction).toContain("one_of matches any listed value");
   });
 
   it("falls back to the full listing for a pool under the big listing's TVL floor", async () => {
@@ -396,6 +402,12 @@ describe("get_curve_position", () => {
     expect(decoded(calls.get(`claimable_reward_${CRV}`), gaugeAbi)).toMatchObject({ args: [OWNER, CRV] });
     expect(decoded(calls.get("reward_token_7"), gaugeAbi)).toMatchObject({ functionName: "reward_tokens", args: [7n] });
     expect(content.current_state_query.fields.claimable_crv).toContain("Minter.mint");
+    // The gauge is confirmed by the pinned factory, not only by its own lp_token().
+    expect(decoded(calls.get("factory_gauge"), factoryAbi)).toMatchObject({ to: STABLE_NG_FACTORY, functionName: "get_gauge", args: [PYUSD_POOL] });
+    expect(content.current_state_query.checks).toEqual([
+      { call_id: "factory_gauge", equals: PYUSD_GAUGE },
+      { call_id: "gauge_lp_token", equals: PYUSD_POOL },
+    ]);
   });
 
   it("reads claimable amounts for caller-supplied reward tokens", async () => {
@@ -413,7 +425,10 @@ describe("get_curve_position", () => {
     fetchSpy = curveApi();
     const result = await call("get_curve_position", { pool: SMALL_POOL, owner: OWNER });
     const calls = await readBundle(result);
-    expect([...calls.keys()]).toEqual(["lp_balance", "lp_total_supply"]);
+    expect([...calls.keys()]).toEqual(["lp_balance", "lp_total_supply", "factory_gauge"]);
+    expect(result.structuredContent.current_state_query.checks).toEqual([
+      { call_id: "factory_gauge", equals: "0x0000000000000000000000000000000000000000" },
+    ]);
     expect(result.structuredContent.current_state_query.instruction).toContain("no gauge");
   });
 

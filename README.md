@@ -326,9 +326,14 @@ Read `ekubo://skills/use-curve`. Curve is Ethereum-only here, and only
 stable-ng and twocrypto-ng pools are accepted; other pool types are refused by
 name. It is the one protocol whose discovery passes through this server:
 Curve's API is discovery input, and every read bundle check must hold before a
-pool or quote is trusted. The server has no RPC, so deposit and withdraw take
-two calls: the first returns a quote read bundle, the second takes the
-wallet-decoded quote and applies `slippage_bps` exactly.
+pool or quote is trusted. The server has no RPC, so every Curve preparation
+tool takes two calls: the first returns a read bundle with the pinned
+factory's record of the pool (coins, gauge, stable-ng implementation or
+twocrypto-ng version) and any quote; the second takes the wallet-decoded
+values back as `confirmation` (and the quote), refuses with
+`curve_pool_not_confirmed` unless the factory record matches the pool the plan
+would target, and applies `slippage_bps` (at most 1,000) exactly. Zero quotes
+and minimums that round to zero are refused.
 
 Only LP staked in a gauge earns CRV and most Merkl incentives, such as the
 crvUSD rewards on the PYUSD/crvUSD pool. Curve's API does not show Merkl
