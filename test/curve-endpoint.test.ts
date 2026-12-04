@@ -340,7 +340,7 @@ describe("get_curve_pool", () => {
     expect(result.structuredContent.current_state_query.checks[1]).toEqual({
       call_id: "pool_version", one_of: ["v2.0.0", "v2.1.0", "v2.1.0d", "v3.0.0"],
     });
-    expect(result.structuredContent.current_state_query.instruction).toContain("one_of matches any listed value");
+    expect(result.structuredContent.current_state_query.instruction).toContain("results");
   });
 
   it("falls back to the full listing for a pool under the big listing's TVL floor", async () => {

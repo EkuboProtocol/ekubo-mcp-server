@@ -20,34 +20,39 @@ pool may have one **gauge** where the LP token is staked.
 2. **Find the pool.** Call `get_curve_pools` with a `token` (coin address) or
    `pool` filter and `supported_only: true`. Results come from Curve's public
    API, sorted by TVL, and page with `offset` / `page.next_offset`.
-3. **Confirm it.** Call `get_curve_pool` and run its
-   `current_state_query.read_calls_reference` through `wallet_batch_eth_call`.
-   Every check must hold; on-chain values outrank Curve's API.
+3. **Confirm it.** Call `get_curve_pool`, run its
+   `current_state_query.read_calls_reference` through `wallet_batch_eth_call`,
+   and call `get_curve_pool` again with `results` set to the wallet result's
+   `results` array. The server decodes it, runs every check and returns
+   `onchain_state`; on-chain values outrank Curve's API.
 4. **Read the user's position** with `get_curve_position` and run its read
    bundle: `lp_balance` is unstaked LP, `gauge_balance` is staked LP, plus
    claimable CRV and extra rewards, all in base units.
 Every `prepare_curve_*` tool takes **two calls**. The first returns
 `quote_query.read_calls_reference`: run it through `wallet_batch_eth_call`,
-check it, then call the same tool again with the same arguments plus every
-value `quote_query.resume.arguments` names, copied unchanged from the decoded
-results. That always includes `confirmation`, the pinned factory's record of
-the pool (`factory_coins`, `factory_gauge`, and `factory_implementation` for
-stable-ng or `pool_version` for twocrypto-ng). The server builds no plan
-unless it matches the pool (`curve_pool_not_confirmed` otherwise: stop, the
-API data is wrong). Never invent or "fix" these values.
+then call the same tool again with the same arguments plus `results`: the
+wallet result's `results` array, passed as a value without decoding it. The
+server decodes every call itself (a raw `0x00…00` word is `false` or `0`, and
+addresses, address arrays and uint256 values need ABI decoding), runs every
+check, including the pinned factory's record of the pool, and applies
+`slippage_bps`. A failed check returns `curve_check_failed` with each
+`call_id`, `expected` and `actual`: stop, the pool is not what Curve's API
+reports. A failed or missing call returns `curve_read_failed`. Never invent or
+"fix" values. (The older form, passing the decoded values in
+`quote_query.resume.decoded_arguments`, still works.)
 
 5. **Deposit**, optionally staking in the same plan: `prepare_curve_deposit`
    with `amounts` in coin base units in `get_curve_pool` coin order (`0` skips
    a coin), `slippage_bps`, and `stake: true` to stake. The second call adds
-   `quoted_lp_amount` and `confirmation`. Pass the returned
+   `results`. Pass the returned
    `execution_plan_reference` to the wallet.
 6. **Stake LP already held** with `prepare_curve_gauge_stake` and an LP
    `amount` in base units, usually the `lp_balance` from step 4; the second
-   call adds `confirmation`.
+   call adds `results`.
 7. **Claim** CRV and the gauge's extra reward tokens with
-   `prepare_curve_rewards_claim`. With `extra_rewards`, `confirmation` also
-   carries `reward_tokens`: the decoded `reward_token_0` up to
-   `reward_token_(reward_count-1)`, which is what the gauge really pays.
+   `prepare_curve_rewards_claim`. With `extra_rewards`, the server reads the
+   gauge's own `reward_token_0` up to `reward_token_(reward_count-1)` from
+   `results`, which is what the gauge really pays.
 8. **Exit** with `prepare_curve_withdraw`: omit `coin` for every coin in
    proportion or name one coin, and set `unstake_first: true` to unstake staked
    LP in the same plan. To unstake without withdrawing, use

@@ -329,11 +329,15 @@ Curve's API is discovery input, and every read bundle check must hold before a
 pool or quote is trusted. The server has no RPC, so every Curve preparation
 tool takes two calls: the first returns a read bundle with the pinned
 factory's record of the pool (coins, gauge, stable-ng implementation or
-twocrypto-ng version) and any quote; the second takes the wallet-decoded
-values back as `confirmation` (and the quote), refuses with
-`curve_pool_not_confirmed` unless the factory record matches the pool the plan
-would target, and applies `slippage_bps` (at most 1,000) exactly. Zero quotes
-and minimums that round to zero are refused.
+twocrypto-ng version) and any quote; the second takes the wallet's raw
+`results` array back unchanged. The server decodes every call itself, so an
+agent never ABI-decodes a word, refuses with `curve_check_failed` (each failed
+`call_id` with `expected` and `actual`) or `curve_read_failed` unless every
+check holds, and applies `slippage_bps` (at most 1,000) exactly. The older
+form, wallet-decoded values as `confirmation` plus the quote, still works.
+`get_curve_pool` takes `results` the same way and returns the decoded
+`onchain_state`; `get_curve_position` results carry the owner's balances and
+are never sent here. Zero quotes and minimums that round to zero are refused.
 
 Only LP staked in a gauge earns CRV and most Merkl incentives, such as the
 crvUSD rewards on the PYUSD/crvUSD pool. Curve's API does not show Merkl

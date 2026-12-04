@@ -237,8 +237,9 @@ describe("prepare_curve_deposit", () => {
     expect(calls.has("factory_implementation")).toBe(true);
     const content = result.structuredContent;
     expect(content.quote_query.resume).toMatchObject({ tool: "prepare_curve_deposit", preserve_original_arguments: true });
-    expect(Object.keys(content.quote_query.resume.arguments)).toEqual(["quoted_lp_amount", "confirmation"]);
-    expect(Object.keys(content.quote_query.resume.arguments.confirmation)).toEqual(["factory_coins", "factory_gauge", "factory_implementation"]);
+    expect(Object.keys(content.quote_query.resume.arguments)).toEqual(["results"]);
+    expect(Object.keys(content.quote_query.resume.decoded_arguments)).toEqual(["quoted_lp_amount", "confirmation"]);
+    expect(Object.keys(content.quote_query.resume.decoded_arguments.confirmation)).toEqual(["factory_coins", "factory_gauge", "factory_implementation"]);
     expect(content.quote_query.checks).toContainEqual({ call_id: "gauge_lp_token", equals: PYUSD_POOL });
     expect(content.quote_query.checks).toContainEqual({ call_id: "factory_gauge", equals: PYUSD_GAUGE });
     expect(content.jurisdiction.assets.map((asset: Json) => getAddress(asset.token))).toEqual([PYUSD, CRVUSD]);
@@ -338,7 +339,8 @@ describe("prepare_curve_gauge_stake and prepare_curve_gauge_unstake", () => {
       args: [PYUSD_POOL],
     });
     expect(result.structuredContent.quote_query.checks).toContainEqual({ call_id: "factory_gauge", equals: PYUSD_GAUGE });
-    expect(Object.keys(result.structuredContent.quote_query.resume.arguments)).toEqual(["confirmation"]);
+    expect(Object.keys(result.structuredContent.quote_query.resume.arguments)).toEqual(["results"]);
+    expect(Object.keys(result.structuredContent.quote_query.resume.decoded_arguments)).toEqual(["confirmation"]);
     expect(storedPlans()).toBe(0);
   });
 
@@ -414,7 +416,7 @@ describe("prepare_curve_withdraw", () => {
     const calls = await quoteCalls(result);
     expect(decode({ transaction: calls.get("quoted_balance_1") }, stableNg)).toMatchObject({ functionName: "balances", args: [1n] });
     expect(calls.has("lp_total_supply")).toBe(true);
-    expect(Object.keys(result.structuredContent.quote_query.resume.arguments)).toEqual(["quoted_balances", "quoted_lp_total_supply", "confirmation"]);
+    expect(Object.keys(result.structuredContent.quote_query.resume.decoded_arguments)).toEqual(["quoted_balances", "quoted_lp_total_supply", "confirmation"]);
   });
 
   it("sets each minimum to balance × lp_amount / supply less slippage", async () => {

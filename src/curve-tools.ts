@@ -38,7 +38,7 @@ function tool<S extends z.ZodObject>(
 }
 
 const TWO_STEP =
-  "Two calls: run the first result's quote_query.read_calls_reference with wallet_batch_eth_call, then call again adding the decoded values quote_query.resume names to get execution_plan_reference. confirmation must match the pool or no plan is built.";
+  "Two calls: run the first result's quote_query.read_calls_reference with wallet_batch_eth_call, then call again adding results (the wallet's results array, undecoded) to get execution_plan_reference; no plan is built unless every on-chain check holds.";
 
 export const curveTools = [
   tool(
@@ -58,7 +58,7 @@ export const curveTools = [
   tool(
     "get_curve_pool",
     "Read one Curve pool, confirmed on chain",
-    "Return one stable-ng or twocrypto-ng Ethereum pool from Curve's API (coins, LP token, gauge, APYs) plus current_state_query.read_calls_reference: run it with wallet_batch_eth_call to confirm the factory, implementation, coins and gauge on chain and read live balances, fee, A and LP supply. Any other pool type is refused with unsupported_curve_pool_type.",
+    "Return one stable-ng or twocrypto-ng Ethereum pool from Curve's API (coins, LP token, gauge, APYs) plus current_state_query.read_calls_reference: run it with wallet_batch_eth_call, then call again with results (the wallet's results array, undecoded) to have the server confirm the factory, implementation, coins and gauge on chain and return decoded live balances, fee, A and LP supply. Any other pool type is refused with unsupported_curve_pool_type.",
     getCurvePoolSchema,
     (input) => getCurvePool(input),
   ),
