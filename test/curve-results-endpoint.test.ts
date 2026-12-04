@@ -249,10 +249,18 @@ describe("prepare_curve_deposit with results", () => {
     const raw = await twoCalls("prepare_curve_deposit", args, { ...stableState(), quoted_lp_amount: word.uint(quoted) });
     const steps = await stepsOf(raw);
     const min = (quoted * 9950n) / 10000n;
-    expect(decode(steps[2]!, ["function add_liquidity(uint256[],uint256,address) returns (uint256)"]).args).toEqual([
+    const zap = "function deposit_and_stake(address,address,address,uint256,address[],uint256[],uint256,bool,bool,address)";
+    expect(decode(steps[2]!, [zap]).args).toEqual([
+      PYUSD_POOL,
+      PYUSD_POOL,
+      PYUSD_GAUGE,
+      2n,
+      [PYUSD, CRVUSD],
       [1000000000n, 1000000000000000000000n],
       min,
-      SENDER,
+      false,
+      true,
+      zeroAddress,
     ]);
     expect(raw.structuredContent.details).toMatchObject({ quoted_lp_amount: quoted.toString(), min_mint_amount: min.toString() });
     expect(raw.structuredContent.request).not.toHaveProperty("results");
@@ -386,6 +394,56 @@ describe("gauge and claim tools with results", () => {
     curveApi();
     const steps = await stepsOf(await twoCalls("prepare_curve_gauge_stake", { pool: PYUSD_POOL, sender: SENDER, amount: "7" }, stableState()));
     expect(decode(steps[1]!, ["function deposit(uint256)"])).toMatchObject({ functionName: "deposit", args: [7n] });
+  });
+
+  it('stakes the whole unstaked LP balance for amount "all", read from lp_balance', async () => {
+    curveApi();
+    const args = { pool: PYUSD_POOL, sender: SENDER, amount: "all" };
+    const first = (await call("prepare_curve_gauge_stake", args)).structuredContent;
+    const bundle = await artifact(first.quote_query.read_calls_reference);
+    const lpRead = bundle.calls.find((entry: Json) => entry.id === "lp_balance");
+    expect(getAddress(lpRead.to)).toBe(PYUSD_POOL);
+    expect(decode({ transaction: lpRead }, ["function balanceOf(address) view returns (uint256)"]).args).toEqual([getAddress(SENDER)]);
+    const balance = 990091000000000000n;
+    const results = await walletRun(first.quote_query.read_calls_reference, { ...stableState(), lp_balance: word.uint(balance) });
+    const result = await call("prepare_curve_gauge_stake", { ...args, results });
+    const steps = await stepsOf(result);
+    expect(steps.map((step) => step.kind)).toEqual(["approval", "execution", "allowance_cleanup"]);
+    expect(decode(steps[0]!, ["function approve(address,uint256) returns (bool)"]).args).toEqual([PYUSD_GAUGE, balance]);
+    expect(decode(steps[1]!, ["function deposit(uint256)"]).args).toEqual([balance]);
+    expect(result.structuredContent.request.amount).toBe("all");
+    expect(result.structuredContent.details.lp_amount).toBe(balance.toString());
+    expect(result.structuredContent.onchain_validation.instruction).toContain('amount "all"');
+  });
+
+  it('refuses amount "all" when the wallet holds no unstaked LP', async () => {
+    curveApi();
+    const result = await twoCalls("prepare_curve_gauge_stake", { pool: PYUSD_POOL, sender: SENDER, amount: "all" }, { ...stableState(), lp_balance: word.uint(0n) });
+    expect(result.structuredContent.error).toMatchObject({ code: "nothing_to_stake", details: { argument: "amount", retryable: false } });
+    expect(storedPlans()).toBe(0);
+  });
+
+  it('refuses amount "all" when the lp_balance read failed', async () => {
+    curveApi();
+    const result = await twoCalls("prepare_curve_gauge_stake", { pool: PYUSD_POOL, sender: SENDER, amount: "all" }, stableState());
+    expect(result.structuredContent.error).toMatchObject({ code: "curve_read_failed" });
+    expect(result.structuredContent.error.details.unreadable).toEqual([{ call_id: "lp_balance", reason: "the call failed in the wallet" }]);
+    expect(storedPlans()).toBe(0);
+  });
+
+  it('refuses amount "all" with legacy confirmation, and "all" for an unstake, before any upstream call', async () => {
+    curveApi();
+    const legacy = await call("prepare_curve_gauge_stake", {
+      pool: PYUSD_POOL,
+      sender: SENDER,
+      amount: "all",
+      confirmation: { factory_coins: [PYUSD, CRVUSD], factory_gauge: PYUSD_GAUGE, factory_implementation: STABLE_NG_IMPLEMENTATION },
+    });
+    expect(legacy.structuredContent.error).toMatchObject({ code: "invalid_input", details: { argument: "results" } });
+    const unstake = await call("prepare_curve_gauge_unstake", { pool: PYUSD_POOL, sender: SENDER, amount: "all" });
+    expect(unstake.isError).toBe(true);
+    expect(unstake.content[0].text).toContain("amount");
+    expect(requested).toEqual([]);
   });
 
   it("unstakes from a pool whose results confirm it", async () => {

@@ -71,6 +71,9 @@ const GAUGE_WRITE_ABI = parseAbi([
   "function claim_rewards()",
 ]);
 const MINTER_ABI = parseAbi(["function mint(address gauge_addr)"]);
+const ZAP_ABI = parseAbi([
+  "function deposit_and_stake(address deposit,address lp_token,address gauge,uint256 n_coins,address[] coins,uint256[] amounts,uint256 min_mint_amount,bool use_underlying,bool use_dynarray,address pool) payable",
+]);
 const GAUGE_CONTROLLER_ABI = parseAbi(["function gauge_types(address _addr) view returns (int128)"]);
 const ERC20_READ_ABI = parseAbi(["function balanceOf(address _owner) view returns (uint256)"]);
 const NATIVE_SENTINEL = "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE";
@@ -137,7 +140,7 @@ export const prepareCurveDepositSchema = z.object({
   stake: z
     .boolean()
     .default(false)
-    .describe("Also stake min_mint_amount of the new LP in the gauge; only staked LP earns CRV and gauge rewards"),
+    .describe("Also stake all the new LP in the gauge, through Curve's deposit-and-stake zap; only staked LP earns CRV and gauge rewards"),
   results: resultsInput,
   quoted_lp_amount: baseUnits.optional().describe("Legacy alternative to results: decoded quoted_lp_amount, LP base units"),
   confirmation: confirmationInput,
@@ -150,6 +153,15 @@ export const prepareCurveGaugeSchema = z.object({
   amount: positiveBaseUnits.describe("LP amount, base units (18 decimals)"),
   results: resultsInput,
   confirmation: confirmationInput,
+});
+
+/** The sender's whole unstaked LP balance, read through the wallet's results. */
+const STAKE_ALL = "all";
+
+export const prepareCurveGaugeStakeSchema = prepareCurveGaugeSchema.extend({
+  amount: z
+    .union([positiveBaseUnits, z.literal(STAKE_ALL)])
+    .describe('LP amount, base units (18 decimals), or "all" for the sender\'s whole unstaked LP balance, read by the wallet'),
 });
 
 export const prepareCurveRewardsClaimSchema = z.object({
@@ -450,6 +462,9 @@ function requoteRule(fresh: string, relayed: string) {
 const NO_DEADLINE =
   "Curve pools take no deadline: the minimum is the only bound, so simulate immediately before authorizing and re-quote after any revert.";
 
+const STAKED_DEPOSIT_RULE =
+  " With stake, the coins are approved to Curve's deposit-and-stake zap, which deposits from itself: a pool that admits only listed depositors reverts with it, so then prepare with stake=false and stake afterwards with prepare_curve_gauge_stake amount \"all\".";
+
 // ---------------------------------------------------------------------------
 // Deposit
 
@@ -502,17 +517,63 @@ function stakeSteps(ctx: PoolContext, gauge: Address, amount: bigint): Execution
   ];
 }
 
+/**
+ * The exact mint is known only on chain, so a plan of static calls cannot
+ * stake it with gauge.deposit. Curve's deposit-and-stake zap adds the
+ * liquidity and stakes every LP token it received for the sender in the same
+ * call, so nothing is left unstaked.
+ */
+function zapCall(ctx: PoolContext, gauge: Address, amounts: bigint[], minMint: bigint): ExecutionPlanStepInput {
+  return execution(CURVE_DEPLOYMENT.deposit_and_stake_zap, ZAP_ABI, "deposit_and_stake", [
+    ctx.pool,
+    ctx.pool,
+    gauge,
+    BigInt(ctx.coins.length),
+    ctx.coins,
+    amounts,
+    minMint,
+    false,
+    // stable-ng takes a dynamic array; twocrypto-ng takes uint256[2].
+    ctx.type === "stable_ng",
+    zeroAddress,
+  ]);
+}
+
+function depositSteps(input: DepositInput, ctx: PoolContext, amounts: bigint[], gauge: Address | null, minMint: bigint) {
+  const funded = ctx.coins.flatMap((coin, index) => (amounts[index]! > 0n ? [{ coin, amount: amounts[index]! }] : []));
+  const spender = gauge === null ? ctx.pool : CURVE_DEPLOYMENT.deposit_and_stake_zap;
+  const call =
+    gauge === null
+      ? { kind: "execution" as const, transaction: poolCall(ctx, "add_liquidity", [amounts, minMint, input.sender]) }
+      : zapCall(ctx, gauge, amounts, minMint);
+  return [
+    ...funded.map(({ coin, amount }) => approval(coin, spender, amount)),
+    call,
+    ...funded.map(({ coin }) => approval(coin, spender, 0n)),
+  ];
+}
+
+function stakeDetails(gauge: Address | null, minMint: bigint) {
+  if (gauge === null) {
+    return {
+      staked_lp: "none",
+      unstaked_remainder: "The LP stays in the wallet and earns no CRV or gauge rewards until staked with prepare_curve_gauge_stake (amount \"all\").",
+    };
+  }
+  return {
+    staked_lp: "all_minted",
+    min_staked_lp_amount: minMint.toString(),
+    deposit_and_stake_zap: CURVE_DEPLOYMENT.deposit_and_stake_zap,
+    unstaked_remainder: "None: Curve's deposit-and-stake zap stakes every LP token the deposit mints, so the simulation shows the gauge balance rising by the full mint and lp_balance unchanged.",
+  };
+}
+
 function depositPlan(input: DepositInput, ctx: PoolContext, amounts: bigint[], gauge: Address | null) {
   requireConfirmed(ctx, input.confirmation);
   const quoted = BigInt(input.quoted_lp_amount!);
   const minMint = guardedMinimum(quoted, input.slippage_bps, "quoted_lp_amount");
-  const funded = ctx.coins.flatMap((coin, index) => (amounts[index]! > 0n ? [{ coin, amount: amounts[index]! }] : []));
-  const steps = [
-    ...funded.map(({ coin, amount }) => approval(coin, ctx.pool, amount)),
-    { kind: "execution" as const, transaction: poolCall(ctx, "add_liquidity", [amounts, minMint, input.sender]) },
-    ...funded.map(({ coin }) => approval(coin, ctx.pool, 0n)),
-    ...(gauge === null ? [] : stakeSteps(ctx, gauge, minMint)),
-  ];
+  const funded = depositedCoins(ctx, amounts);
+  const steps = depositSteps(input, ctx, amounts, gauge, minMint);
   const identity = identityReads(ctx);
   const plan = preparedUiAction({
     action: "curve_deposit",
@@ -527,11 +588,7 @@ function depositPlan(input: DepositInput, ctx: PoolContext, amounts: bigint[], g
       quoted_lp_amount: quoted.toString(),
       min_mint_amount: minMint.toString(),
       slippage_bps: input.slippage_bps,
-      staked_lp_amount: gauge === null ? "0" : minMint.toString(),
-      unstaked_remainder:
-        gauge === null
-          ? "The LP stays in the wallet and earns no CRV or gauge rewards until staked with prepare_curve_gauge_stake."
-          : "Only min_mint_amount is staked, because the exact mint is known only on chain; stake any LP above it with prepare_curve_gauge_stake.",
+      ...stakeDetails(gauge, minMint),
       no_deadline: NO_DEADLINE,
     },
     onchainValidation: {
@@ -540,12 +597,12 @@ function depositPlan(input: DepositInput, ctx: PoolContext, amounts: bigint[], g
         [
           ...identity.calls,
           poolRead(ctx, "quoted_lp_amount", "calc_token_amount", [amounts, true]),
-          ...funded.map(({ coin }, index) => read(`coin_balance_${index}`, coin, ERC20_READ_ABI, "balanceOf", [input.sender])),
+          ...funded.map((coin, index) => read(`coin_balance_${index}`, coin, ERC20_READ_ABI, "balanceOf", [input.sender])),
         ],
         input.sender,
       ),
       checks: identity.checks,
-      instruction: `${VALIDATE} ${CHECKS_RULE} coin_balance_<n> covers the deposited coins in order and must cover each amount. ${requoteRule("quoted_lp_amount", "details.quoted_lp_amount")}`,
+      instruction: `${VALIDATE} ${CHECKS_RULE} coin_balance_<n> covers the deposited coins in order and must cover each amount. ${requoteRule("quoted_lp_amount", "details.quoted_lp_amount")}${gauge === null ? "" : STAKED_DEPOSIT_RULE}`,
     },
   });
   return { ...plan, jurisdiction: curveJurisdiction(depositedCoins(ctx, amounts), "sell") };
@@ -588,48 +645,87 @@ export async function prepareCurveDeposit(raw: z.input<typeof prepareCurveDeposi
 // ---------------------------------------------------------------------------
 // Gauge stake and unstake
 
-type GaugeInput = z.output<typeof prepareCurveGaugeSchema>;
+type GaugeInput = z.output<typeof prepareCurveGaugeStakeSchema>;
 
-async function gaugeAction(raw: z.input<typeof prepareCurveGaugeSchema>, fetcher: Fetcher, stake: boolean) {
-  const input: GaugeInput = prepareCurveGaugeSchema.parse(raw);
+function lpBalanceRead(ctx: PoolContext, sender: Address): ReadCall {
+  return read("lp_balance", ctx.pool, CURVE_POOL_ABI, "balanceOf", [sender]);
+}
+
+function requireAllResults(input: GaugeInput) {
+  if (input.amount !== STAKE_ALL || input.results !== undefined || input.confirmation === undefined) return;
+  throw new ServiceError(
+    "invalid_input",
+    'amount "all" is read from the wallet: pass results (the wallet_batch_eth_call results array) instead of confirmation.',
+    { argument: "results", retryable: false },
+  );
+}
+
+function nothingToStake(ctx: PoolContext, sender: Address) {
+  return new ServiceError(
+    "nothing_to_stake",
+    `${sender} holds no unstaked LP in ${ctx.pool}, so there is nothing to stake. Nothing was prepared; the LP may already be staked (see gauge_balance from get_curve_position).`,
+    { pool: ctx.pool, argument: "amount", lp_balance: "0", retryable: false },
+  );
+}
+
+/** The confirmation and LP amount, with "all" resolved from the wallet's lp_balance read. */
+function resolvedGauge(ctx: PoolContext, input: GaugeInput) {
+  if (input.amount !== STAKE_ALL) return { confirmation: confirmationOf(ctx, input), amount: input.amount };
+  if (input.results === undefined) return { confirmation: undefined, amount: undefined };
+  const decoded = confirmedResults(ctx, input.results, [lpBalanceRead(ctx, input.sender)]);
+  const amount = decodedString(decoded, "lp_balance");
+  if (amount === "0") throw nothingToStake(ctx, input.sender);
+  return { confirmation: confirmationFrom(ctx, decoded), amount };
+}
+
+async function gaugeAction(raw: unknown, fetcher: Fetcher, stake: boolean) {
+  const input: GaugeInput = (stake ? prepareCurveGaugeStakeSchema : prepareCurveGaugeSchema).parse(raw);
   rejectMixedResume(input, { confirmation: input.confirmation });
+  requireAllResults(input);
   const ctx = await poolContext(input.pool, fetcher);
   const gauge = requireGauge(ctx, stake ? "a gauge stake" : "a gauge unstake");
   const tool = stake ? "prepare_curve_gauge_stake" : "prepare_curve_gauge_unstake";
   const request = { chain_id: CURVE_CHAIN_ID, pool: ctx.pool, sender: input.sender, amount: input.amount };
   const jurisdiction = curveJurisdiction([ctx.pool], stake ? "sell" : "buy");
-  const confirmation = confirmationOf(ctx, input);
-  if (confirmation === undefined) return { ...quotePhase(tool, request, ctx, [], {}), jurisdiction };
-  requireConfirmed(ctx, confirmation);
-  const amount = BigInt(input.amount);
+  const resolved = resolvedGauge(ctx, input);
+  if (resolved.confirmation === undefined) {
+    const reads = input.amount === STAKE_ALL ? [lpBalanceRead(ctx, input.sender)] : [];
+    return { ...quotePhase(tool, request, ctx, reads, {}), jurisdiction };
+  }
+  requireConfirmed(ctx, resolved.confirmation);
+  const plan = gaugePlan(ctx, input, gauge, BigInt(resolved.amount!), stake, request);
+  return { ...plan, jurisdiction };
+}
+
+const STAKE_RULE = "lp_balance must cover amount. If gauge_is_killed is true the gauge earns no CRV: say so before authorizing.";
+const STAKE_ALL_RULE =
+  ' amount "all" was resolved from lp_balance when the wallet read it (details.lp_amount); LP received after that read stays unstaked, so prepare again if lp_balance has grown.';
+
+function gaugePlan(ctx: PoolContext, input: GaugeInput, gauge: Address, amount: bigint, stake: boolean, request: Record<string, unknown>) {
   const identity = identityReads(ctx);
-  const plan = preparedUiAction({
+  const rule = stake ? `${STAKE_RULE}${input.amount === STAKE_ALL ? STAKE_ALL_RULE : ""}` : "gauge_balance must cover amount.";
+  return preparedUiAction({
     action: stake ? "curve_gauge_stake" : "curve_gauge_unstake",
     chainId: CURVE_CHAIN_ID,
     sender: input.sender,
     request,
     steps: stake ? stakeSteps(ctx, gauge, amount) : [execution(gauge, GAUGE_WRITE_ABI, "withdraw", [amount])],
     atomicBatchRequired: stake,
-    details: { protocol: "curve", pool: poolBrief(ctx), ...gaugeDetails(stake) },
+    details: { protocol: "curve", pool: poolBrief(ctx), lp_amount: amount.toString(), ...gaugeDetails(stake) },
     onchainValidation: {
       status: "not_executed",
       read_calls: bundle(
         [
           ...identity.calls,
-          read("lp_balance", ctx.pool, CURVE_POOL_ABI, "balanceOf", [input.sender]),
+          lpBalanceRead(ctx, input.sender),
           read("gauge_balance", gauge, CURVE_GAUGE_ABI, "balanceOf", [input.sender]),
         ],
         input.sender,
       ),
       checks: identity.checks,
-      instruction: `${VALIDATE} ${CHECKS_RULE} ${
-        stake
-          ? "lp_balance must cover amount. If gauge_is_killed is true the gauge earns no CRV: say so before authorizing."
-          : "gauge_balance must cover amount."
-      }`,
+      instruction: `${VALIDATE} ${CHECKS_RULE} ${rule}`,
     },
   });
-  return { ...plan, jurisdiction };
 }
 
 function gaugeDetails(stake: boolean) {
@@ -641,7 +737,7 @@ function gaugeDetails(stake: boolean) {
       };
 }
 
-export function prepareCurveGaugeStake(raw: z.input<typeof prepareCurveGaugeSchema>, fetcher: Fetcher = fetch) {
+export function prepareCurveGaugeStake(raw: z.input<typeof prepareCurveGaugeStakeSchema>, fetcher: Fetcher = fetch) {
   return gaugeAction(raw, fetcher, true);
 }
 

@@ -27,7 +27,8 @@ pool may have one **gauge** where the LP token is staked.
    `onchain_state`; on-chain values outrank Curve's API.
 4. **Read the user's position** with `get_curve_position` and run its read
    bundle: `lp_balance` is unstaked LP, `gauge_balance` is staked LP, plus
-   claimable CRV and extra rewards, all in base units.
+   claimable CRV and extra rewards, all in base units. Report unstaked LP
+   separately: it earns trading fees only.
 Every `prepare_curve_*` tool takes **two calls**. The first returns
 `quote_query.read_calls_reference`: run it through `wallet_batch_eth_call`,
 then call the same tool again with the same arguments plus `results`: the
@@ -46,9 +47,11 @@ reports. A failed or missing call returns `curve_read_failed`. Never invent or
    a coin), `slippage_bps`, and `stake: true` to stake. The second call adds
    `results`. Pass the returned
    `execution_plan_reference` to the wallet.
-6. **Stake LP already held** with `prepare_curve_gauge_stake` and an LP
-   `amount` in base units, usually the `lp_balance` from step 4; the second
-   call adds `results`.
+6. **Stake LP already held** with `prepare_curve_gauge_stake` and
+   `amount: "all"`, which stakes the wallet's whole unstaked `lp_balance` as
+   the wallet reads it, or an LP `amount` in base units; the second call adds
+   `results`. `get_curve_position` returns this call as
+   `unstaked_lp.next_step` whenever there is a gauge.
 7. **Claim** CRV and the gauge's extra reward tokens with
    `prepare_curve_rewards_claim`. With `extra_rewards`, the server reads the
    gauge's own `reward_token_0` up to `reward_token_(reward_count-1)` from
@@ -107,9 +110,11 @@ rewards, and `prepare_merkl_claim` does not claim CRV.
 - A one-coin withdrawal with `slippage_bps: 0` can revert on some
   twocrypto-ng builds, whose `calc_withdraw_one_coin` runs a few ppm above the
   real payout. That is a safe failure; allow a few bps.
-- `stake: true` stakes `min_mint_amount`, the quote less slippage. Any LP
-  minted above it stays unstaked: read `get_curve_position` afterwards and
-  stake the remaining `lp_balance` with `prepare_curve_gauge_stake`.
+- `stake: true` deposits through Curve's deposit-and-stake zap
+  (`get_curve_deployment` `deposit_and_stake_zap`), which stakes every LP token
+  the deposit mints, so none is left unstaked. The coins are approved to the
+  zap rather than the pool. A pool that admits only listed depositors reverts
+  through the zap: deposit with `stake: false`, then stake with `amount: "all"`.
 - Unstaking does not claim. Tell the user about non-zero claimable CRV, extra
   rewards or Merkl rewards before they exit.
 - Pools holding native ETH are refused; use one with WETH.

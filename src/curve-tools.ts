@@ -14,6 +14,7 @@ import {
   prepareCurveDepositSchema,
   prepareCurveGaugeSchema,
   prepareCurveGaugeStake,
+  prepareCurveGaugeStakeSchema,
   prepareCurveGaugeUnstake,
   prepareCurveRewardsClaim,
   prepareCurveRewardsClaimSchema,
@@ -72,15 +73,15 @@ export const curveTools = [
   tool(
     "prepare_curve_deposit",
     "Prepare a Curve deposit, optionally staked",
-    `Prepare add_liquidity into a stable-ng or twocrypto-ng Ethereum pool, single- or multi-sided, with exact approvals and cleanup; min_mint_amount is the wallet's calc_token_amount quote less slippage_bps. stake=true also stakes min_mint_amount in the gauge, which only staked LP earns CRV and incentives from. ${TWO_STEP}`,
+    `Prepare add_liquidity into a stable-ng or twocrypto-ng Ethereum pool, single- or multi-sided, with exact approvals and cleanup; min_mint_amount is the wallet's calc_token_amount quote less slippage_bps. stake=true deposits through Curve's deposit-and-stake zap, which stakes all the minted LP in the gauge; only staked LP earns CRV and incentives. ${TWO_STEP}`,
     prepareCurveDepositSchema,
     (input) => prepareCurveDeposit(input),
   ),
   tool(
     "prepare_curve_gauge_stake",
     "Prepare staking Curve LP in its gauge",
-    `Prepare approve + gauge deposit of an LP amount (base units) for a stable-ng or twocrypto-ng Ethereum pool's gauge, with allowance cleanup. Staked LP earns CRV and the gauge's extra rewards. ${TWO_STEP}`,
-    prepareCurveGaugeSchema,
+    `Prepare approve + gauge deposit of an LP amount (base units, or "all" for the wallet's whole unstaked LP) for a stable-ng or twocrypto-ng Ethereum pool's gauge, with allowance cleanup. Staked LP earns CRV and the gauge's extra rewards. ${TWO_STEP}`,
+    prepareCurveGaugeStakeSchema,
     (input) => prepareCurveGaugeStake(input),
   ),
   tool(

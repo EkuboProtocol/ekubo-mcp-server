@@ -218,6 +218,7 @@ describe("Curve tools are discoverable", () => {
       crv: CRV,
       minter: "0xd061D61a4d941c39E5453435B6345Dc261C2fcE0",
       gauge_controller: "0x2F50D538606Fa9EDD2B11E2446BEb18C9D5846bB",
+      deposit_and_stake_zap: "0x56C526b0159a258887e0d79ec3a80dfb940d0cD7",
       stable_ng: { factory: STABLE_NG_FACTORY, plain_implementation: STABLE_NG_IMPLEMENTATION },
       twocrypto_ng: { factory: TWOCRYPTO_NG_FACTORY },
     });
@@ -408,6 +409,13 @@ describe("get_curve_position", () => {
       { call_id: "factory_gauge", equals: PYUSD_GAUGE },
       { call_id: "gauge_lp_token", equals: PYUSD_POOL },
     ]);
+    // Unstaked LP is reported on its own, with the stake call ready to pass.
+    expect(content.unstaked_lp).toMatchObject({
+      call_id: "lp_balance",
+      next_step: { tool: "prepare_curve_gauge_stake", arguments: { chain_id: "1", pool: PYUSD_POOL, sender: OWNER, amount: "all" } },
+    });
+    expect(content.unstaked_lp.earns).toContain("no CRV");
+    expect(content.current_state_query.instruction).toContain("unstaked_lp.next_step");
   });
 
   it("reads claimable amounts for caller-supplied reward tokens", async () => {
@@ -430,6 +438,7 @@ describe("get_curve_position", () => {
       { call_id: "factory_gauge", equals: "0x0000000000000000000000000000000000000000" },
     ]);
     expect(result.structuredContent.current_state_query.instruction).toContain("no gauge");
+    expect(result.structuredContent.unstaked_lp).toMatchObject({ call_id: "lp_balance", next_step: null });
   });
 
   it("refuses an unsupported pool type", async () => {
