@@ -74,6 +74,12 @@ const gauge = parseAbi([
   "function balanceOf(address) view returns (uint256)",
 ]);
 const minter = parseAbi(["function mint(address gauge_addr)"]);
+const zap = parseAbi([
+  "function deposit_and_stake(address deposit,address lp_token,address gauge,uint256 n_coins,address[] coins,uint256[] amounts,uint256 min_mint_amount,bool use_underlying,bool use_dynarray,address pool) payable",
+]);
+// Curve's CurveDeposit&StakeZap on Ethereum, as curve-js names it.
+const ZAP = "0x56C526b0159a258887e0d79ec3a80dfb940d0cD7";
+const ZERO = "0x0000000000000000000000000000000000000000";
 const controller = parseAbi(["function gauge_types(address) view returns (int128)"]);
 
 const store = fakeArtifactStore();
@@ -216,6 +222,12 @@ describe("Curve preparation tools are discoverable", () => {
     expect(deposit.inputSchema.required).toEqual(["pool", "sender", "amounts", "slippage_bps"]);
     expect(deposit.description).toContain("wallet_batch_eth_call");
     expect(deposit.inputSchema.properties.amounts.description).toContain("Base units");
+    expect(deposit.inputSchema.properties.stake.description).toContain("all the new LP");
+    const stake = tools.find((tool) => tool.name === "prepare_curve_gauge_stake")!;
+    expect(stake.inputSchema.properties.amount.description).toContain('"all"');
+    expect(stake.description).toContain('"all"');
+    const unstake = tools.find((tool) => tool.name === "prepare_curve_gauge_unstake")!;
+    expect(unstake.inputSchema.properties.amount.description).not.toContain('"all"');
     const withdraw = tools.find((tool) => tool.name === "prepare_curve_withdraw")!;
     expect(withdraw.inputSchema.required).toEqual(["pool", "sender", "lp_amount", "slippage_bps"]);
   });
@@ -245,29 +257,35 @@ describe("prepare_curve_deposit", () => {
     expect(content.jurisdiction.assets.map((asset: Json) => getAddress(asset.token))).toEqual([PYUSD, CRVUSD]);
   });
 
-  it("approves, adds liquidity with min_mint_amount from slippage_bps, cleans up and stakes", async () => {
+  it("stakes the whole mint through the deposit-and-stake zap, with exact approvals and cleanup", async () => {
     fetchSpy = curveApi();
     const quoted = 1984256076430074898056n;
     const min = (quoted * 9950n) / 10000n;
     const result = await call("prepare_curve_deposit", { ...args, stake: true, quoted_lp_amount: quoted.toString(), confirmation });
     const steps = await plan(result);
-    expect(steps.map((step) => step.kind)).toEqual([
-      "approval", "approval", "execution", "allowance_cleanup", "allowance_cleanup", "approval", "execution", "allowance_cleanup",
-    ]);
-    expect(decode(steps[0]!, erc20)).toMatchObject({ to: PYUSD, args: [PYUSD_POOL, 1000000000n] });
-    expect(decode(steps[1]!, erc20)).toMatchObject({ to: CRVUSD, args: [PYUSD_POOL, 1000000000000000000000n] });
-    expect(decode(steps[2]!, stableNg)).toMatchObject({
-      to: PYUSD_POOL,
-      functionName: "add_liquidity",
-      args: [[1000000000n, 1000000000000000000000n], min, SENDER],
+    expect(steps.map((step) => step.kind)).toEqual(["approval", "approval", "execution", "allowance_cleanup", "allowance_cleanup"]);
+    expect(decode(steps[0]!, erc20)).toMatchObject({ to: PYUSD, args: [ZAP, 1000000000n] });
+    expect(decode(steps[1]!, erc20)).toMatchObject({ to: CRVUSD, args: [ZAP, 1000000000000000000000n] });
+    expect(decode(steps[2]!, zap)).toMatchObject({
+      to: ZAP,
+      functionName: "deposit_and_stake",
+      args: [PYUSD_POOL, PYUSD_POOL, PYUSD_GAUGE, 2n, [PYUSD, CRVUSD], [1000000000n, 1000000000000000000000n], min, false, true, ZERO],
     });
-    expect(decode(steps[3]!, erc20).args).toEqual([PYUSD_POOL, 0n]);
-    expect(decode(steps[5]!, erc20)).toMatchObject({ to: PYUSD_POOL, args: [PYUSD_GAUGE, min] });
-    expect(decode(steps[6]!, gauge)).toMatchObject({ to: PYUSD_GAUGE, functionName: "deposit", args: [min] });
-    expect(decode(steps[7]!, erc20)).toMatchObject({ to: PYUSD_POOL, args: [PYUSD_GAUGE, 0n] });
+    expect(decode(steps[3]!, erc20)).toMatchObject({ to: PYUSD, args: [ZAP, 0n] });
+    expect(decode(steps[4]!, erc20)).toMatchObject({ to: CRVUSD, args: [ZAP, 0n] });
+    // Nothing approves the gauge or calls it directly: the zap stakes for the sender.
+    expect(steps.some((step) => getAddress(step.transaction.to) === PYUSD_GAUGE)).toBe(false);
     for (const step of steps) expect(step.transaction).toMatchObject({ from: SENDER, value: "0" });
     const content = result.structuredContent;
-    expect(content.details).toMatchObject({ min_mint_amount: min.toString(), staked_lp_amount: min.toString(), slippage_bps: 50 });
+    expect(content.details).toMatchObject({
+      min_mint_amount: min.toString(),
+      staked_lp: "all_minted",
+      min_staked_lp_amount: min.toString(),
+      deposit_and_stake_zap: ZAP,
+      slippage_bps: 50,
+    });
+    expect(content.details).not.toHaveProperty("staked_lp_amount");
+    expect(content.onchain_validation.instruction).toContain("stake=false");
     expect(content.jurisdiction).toMatchObject({ coverage: "complete", execution_hold: false });
     const validation = await artifact(content.onchain_validation.read_calls_reference);
     expect(validation.from).toBe(SENDER);
@@ -276,10 +294,21 @@ describe("prepare_curve_deposit", () => {
 
   it("deposits one side only and leaves the LP unstaked by default", async () => {
     fetchSpy = curveApi();
-    const steps = await plan(await call("prepare_curve_deposit", { ...args, amounts: ["0", "5"], quoted_lp_amount: "5", confirmation }));
+    const result = await call("prepare_curve_deposit", { ...args, amounts: ["0", "5"], quoted_lp_amount: "5", confirmation });
+    const steps = await plan(result);
     expect(steps.map((step) => step.kind)).toEqual(["approval", "execution", "allowance_cleanup"]);
-    expect(decode(steps[0]!, erc20).to).toBe(CRVUSD);
-    expect(decode(steps[1]!, stableNg).args).toEqual([[0n, 5n], 4n, SENDER]);
+    expect(decode(steps[0]!, erc20)).toMatchObject({ to: CRVUSD, args: [PYUSD_POOL, 5n] });
+    expect(decode(steps[1]!, stableNg)).toMatchObject({ to: PYUSD_POOL, args: [[0n, 5n], 4n, SENDER] });
+    expect(result.structuredContent.details).toMatchObject({ staked_lp: "none" });
+    expect(result.structuredContent.details.unstaked_remainder).toContain('amount "all"');
+  });
+
+  it("stakes a one-sided deposit through the zap, approving only the funded coin", async () => {
+    fetchSpy = curveApi();
+    const steps = await plan(await call("prepare_curve_deposit", { ...args, amounts: ["0", "5"], stake: true, quoted_lp_amount: "5", confirmation }));
+    expect(steps.map((step) => step.kind)).toEqual(["approval", "execution", "allowance_cleanup"]);
+    expect(decode(steps[0]!, erc20)).toMatchObject({ to: CRVUSD, args: [ZAP, 5n] });
+    expect(decode(steps[1]!, zap).args.slice(4, 7)).toEqual([[PYUSD, CRVUSD], [0n, 5n], 4n]);
   });
 
   it("honours slippage exactly at both boundaries", async () => {
@@ -296,13 +325,18 @@ describe("prepare_curve_deposit", () => {
 
   it("encodes a twocrypto-ng deposit with the fixed two-coin array", async () => {
     fetchSpy = curveApi();
-    const steps = await plan(
-      await call("prepare_curve_deposit", { ...args, pool: TWOCRYPTO_POOL, amounts: ["7", "9"], quoted_lp_amount: "10000", stake: true, confirmation: confirmed(TWOCRYPTO_POOL) }),
-    );
+    const twocrypto = { ...args, pool: TWOCRYPTO_POOL, amounts: ["7", "9"], quoted_lp_amount: "10000", confirmation: confirmed(TWOCRYPTO_POOL) };
+    const steps = await plan(await call("prepare_curve_deposit", twocrypto));
     expect(decode(steps[2]!, twocryptoNg)).toMatchObject({ to: TWOCRYPTO_POOL, functionName: "add_liquidity", args: [[7n, 9n], 9950n, SENDER] });
-    expect(decode(steps[0]!, erc20).to).toBe(CRVUSD);
-    expect(decode(steps[1]!, erc20).to).toBe(CBBTC);
-    expect(decode(steps[6]!, gauge)).toMatchObject({ to: TWOCRYPTO_GAUGE, args: [9950n] });
+    expect(decode(steps[0]!, erc20)).toMatchObject({ to: CRVUSD, args: [TWOCRYPTO_POOL, 7n] });
+    // Staked, the zap calls the pool's two-argument uint256[2] form (use_dynarray false).
+    const staked = await plan(await call("prepare_curve_deposit", { ...twocrypto, stake: true }));
+    expect(decode(staked[2]!, zap)).toMatchObject({
+      to: ZAP,
+      args: [TWOCRYPTO_POOL, TWOCRYPTO_POOL, TWOCRYPTO_GAUGE, 2n, [CRVUSD, CBBTC], [7n, 9n], 9950n, false, false, ZERO],
+    });
+    expect(decode(staked[0]!, erc20)).toMatchObject({ to: CRVUSD, args: [ZAP, 7n] });
+    expect(decode(staked[1]!, erc20)).toMatchObject({ to: CBBTC, args: [ZAP, 9n] });
   });
 
   it("prefixes a zero approval for a coin that needs an allowance reset", async () => {

@@ -308,15 +308,19 @@ path — and Slipstream positions are readable but not yet mintable here.
 ### Curve
 
 - `get_curve_deployment` returns the fixed Ethereum contracts (CRV, Minter,
-  GaugeController, stable-ng and twocrypto-ng factories), checked on chain.
+  GaugeController, stable-ng and twocrypto-ng factories, deposit-and-stake
+  zap), checked on chain.
 - `get_curve_pools` searches Curve's public API (pools above $10k TVL) by coin
   or pool, sorted by TVL, with coins, gauge, TVL and fee, CRV and reward APYs.
 - `get_curve_pool` and `get_curve_position` return wallet read bundles that
   confirm a pool on chain and read an owner's unstaked LP, staked gauge
-  balance and claimable rewards.
-- `prepare_curve_deposit` — single- or multi-sided `add_liquidity`, optionally
-  staking the new LP in the gauge in the same plan.
-- `prepare_curve_gauge_stake` / `_unstake` — stake or unstake an LP amount.
+  balance and claimable rewards; `get_curve_position` names the stake call for
+  any unstaked LP as `unstaked_lp.next_step`.
+- `prepare_curve_deposit` — single- or multi-sided `add_liquidity`; with
+  `stake: true` it goes through Curve's deposit-and-stake zap, which stakes
+  every minted LP token in the gauge in the same call.
+- `prepare_curve_gauge_stake` / `_unstake` — stake or unstake an LP amount;
+  staking also takes `amount: "all"`, the wallet's whole unstaked LP balance.
 - `prepare_curve_rewards_claim` — CRV through the Minter and the gauge's extra
   reward tokens.
 - `prepare_curve_withdraw` — balanced or one-coin `remove_liquidity`,

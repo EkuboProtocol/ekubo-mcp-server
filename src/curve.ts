@@ -31,6 +31,15 @@ export const LP_DECIMALS = 18;
  * Minter.token() is CRV and Minter.controller() is the GaugeController, and the
  * stable-ng factory's pool_implementations(0) is the plain implementation that
  * Curve's API labels `plainstableng`.
+ *
+ * deposit_and_stake_zap is Curve's CurveDeposit&StakeZap (Vyper 0.3.9), the
+ * address curve-js uses on Ethereum. Its Sourcify-verified source matches
+ * curvefi/deposit-and-stake-zap DepositAndStakeZap.vy. It pulls the coins,
+ * adds liquidity, and stakes its whole LP balance for the caller with
+ * gauge.deposit(amount, caller); it keeps nothing between transactions.
+ * Checked on a mainnet fork on 2026-12-04 (block 26559532) against the
+ * PYUSD/crvUSD stable-ng pool and a twocrypto-ng v2.1.0d pool: 0 LP left
+ * unstaked in the wallet or the zap.
  */
 export const CURVE_DEPLOYMENT = {
   chain_id: CURVE_CHAIN_ID,
@@ -39,6 +48,7 @@ export const CURVE_DEPLOYMENT = {
   minter: getAddress("0xd061D61a4d941c39E5453435B6345Dc261C2fcE0"),
   gauge_controller: getAddress("0x2F50D538606Fa9EDD2B11E2446BEb18C9D5846bB"),
   address_provider: getAddress("0x5ffe7FB82894076ECB99A30D6A32e969e6e35E98"),
+  deposit_and_stake_zap: getAddress("0x56C526b0159a258887e0d79ec3a80dfb940d0cD7"),
   stable_ng: {
     factory: getAddress("0x6A8cbed756804B16E05E741eDaBd5cB544AE21bf"),
     plain_implementation: getAddress("0xDCc91f930b42619377C200BA05b7513f2958b202"),
@@ -722,6 +732,7 @@ export async function getCurvePosition(
       decimals: reward.decimals,
       call_id: `claimable_reward_${reward.token}`,
     })),
+    unstaked_lp: unstakedLp(summary.pool, gauge, input.owner),
     current_state_query: {
       read_calls: readCallsBundle({
         chainId: CURVE_CHAIN_ID,
@@ -732,6 +743,31 @@ export async function getCurvePosition(
       checks,
       fields: positionFields(gauge),
       instruction: positionInstruction(gauge),
+    },
+  };
+}
+
+/**
+ * Unstaked LP earns trading fees only. The owner's balance never reaches this
+ * server, so the next step is stated against the lp_balance call the wallet
+ * decodes, with arguments ready to pass.
+ */
+function unstakedLp(pool: Address, gauge: Address | null, owner: Address) {
+  if (gauge === null) {
+    return {
+      call_id: "lp_balance",
+      earns: "Trading fees only. This pool has no gauge, so its LP cannot be staked.",
+      next_step: null,
+    };
+  }
+  return {
+    call_id: "lp_balance",
+    earns: "Trading fees only: unstaked LP earns no CRV, gauge rewards or gauge-only Merkl incentives.",
+    next_step: {
+      when: "lp_balance is above 0",
+      tool: "prepare_curve_gauge_stake",
+      arguments: { chain_id: CURVE_CHAIN_ID, pool, sender: owner, amount: "all" },
+      instruction: "Tell the user how much LP is unstaked and offer to stake it; amount \"all\" stakes the whole lp_balance through the tool's usual wallet read.",
     },
   };
 }
@@ -755,5 +791,5 @@ function positionInstruction(gauge: Address | null): string {
   const run =
     "Pass read_calls_reference unchanged as wallet_batch_eth_call's reference argument and decode it locally; this server never sees the result.";
   if (gauge === null) return `${run} ${CHECKS_RULE} This pool has no gauge, so the position is the LP balance only.`;
-  return `${run} ${CHECKS_RULE} factory_gauge is the pinned factory's record, so a gauge that fails it is not this pool's. If reward_token_0..reward_count-1 lists a token missing from reward_tokens, call again with reward_tokens set to that on-chain list.`;
+  return `${run} ${CHECKS_RULE} factory_gauge is the pinned factory's record, so a gauge that fails it is not this pool's. Report lp_balance as unstaked LP and gauge_balance as staked LP separately; if lp_balance is above 0, follow unstaked_lp.next_step. If reward_token_0..reward_count-1 lists a token missing from reward_tokens, call again with reward_tokens set to that on-chain list.`;
 }
