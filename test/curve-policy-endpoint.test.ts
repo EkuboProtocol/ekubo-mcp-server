@@ -303,6 +303,16 @@ describe("suggested_policy_rules allow every Curve plan for the pool", () => {
       expect(rule).toMatchObject({ effect: "allow", native_value: { eq: "0" } });
       expect(rule.label.length).toBeLessThanOrEqual(160);
     }
+    // The deposit-and-stake zap rule pins pool, LP token and gauge, and puts no
+    // predicate on a bool argument: the wallet's policy schema rejected one.
+    const zapRule = policy.rules.find((rule: Json) => rule.to.eq === ZAP);
+    expect(zapRule.calldata.selector.args).toMatchObject({
+      deposit: { eq: PYUSD_POOL },
+      lp_token: { eq: PYUSD_POOL },
+      gauge: { eq: PYUSD_GAUGE },
+    });
+    expect(Object.keys(zapRule.calldata.selector.args)).not.toContain("use_underlying");
+    expect(Object.keys(zapRule.calldata.selector.args)).not.toContain("use_dynarray");
     const pool = PYUSD_POOL;
     const transactions = [
       ...(await steps("prepare_curve_deposit", { pool, amounts: ["1000000000", "1000000000000000000000"], slippage_bps: 50, quoted_lp_amount: "1984256076430074898056" })),
