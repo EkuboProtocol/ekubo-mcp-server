@@ -91,6 +91,7 @@
                         "ekubo-advanced",
                         "aave",
                         "aerodrome",
+                        "curve",
                         "lido",
                         "merkl",
                         "morpho",
@@ -125,6 +126,7 @@
                 "ekubo-advanced",
                 "aave",
                 "aerodrome",
+                "curve",
                 "lido",
                 "merkl",
                 "morpho",
@@ -138,10 +140,10 @@
             "name": "protocols",
             "in": "query",
             "required": false,
-            "description": "Return only the tools served by /mcp?protocols=<slug>+<slug>. Allowed slugs: ekubo, ekubo-advanced, aave, aerodrome, lido, merkl, morpho, sky, uniswap. Safe is not a protocols value; use protocol=safe for the /mcp/safe catalog. An unknown slug, an empty list or safe is a 404.",
+            "description": "Return only the tools served by /mcp?protocols=<slug>+<slug>. Allowed slugs: ekubo, ekubo-advanced, aave, aerodrome, curve, lido, merkl, morpho, sky, uniswap. Safe is not a protocols value; use protocol=safe for the /mcp/safe catalog. An unknown slug, an empty list or safe is a 404.",
             "schema": {
               "type": "string",
-              "pattern": "^(ekubo|ekubo-advanced|aave|aerodrome|lido|merkl|morpho|sky|uniswap|moonpay|coinbase)([+, ](ekubo|ekubo-advanced|aave|aerodrome|lido|merkl|morpho|sky|uniswap|moonpay|coinbase))*$"
+              "pattern": "^(ekubo|ekubo-advanced|aave|aerodrome|curve|lido|merkl|morpho|sky|uniswap|moonpay|coinbase)([+, ](ekubo|ekubo-advanced|aave|aerodrome|curve|lido|merkl|morpho|sky|uniswap|moonpay|coinbase))*$"
             },
             "example": "ekubo+ekubo-advanced"
           }
@@ -301,10 +303,10 @@
           "name": "protocols",
           "in": "query",
           "required": false,
-          "description": "Serve only the named bundled protocols on one connection, slugs joined by + (for example ekubo+ekubo-advanced). Allowed slugs: ekubo, ekubo-advanced, aave, aerodrome, lido, merkl, morpho, sky, uniswap. Safe is not a protocols value: connect /mcp/safe as a separate MCP server. An unknown slug, an empty list or safe is an HTTP 400 unknown_protocol error before any MCP handling.",
+          "description": "Serve only the named bundled protocols on one connection, slugs joined by + (for example ekubo+ekubo-advanced). Allowed slugs: ekubo, ekubo-advanced, aave, aerodrome, curve, lido, merkl, morpho, sky, uniswap. Safe is not a protocols value: connect /mcp/safe as a separate MCP server. An unknown slug, an empty list or safe is an HTTP 400 unknown_protocol error before any MCP handling.",
           "schema": {
             "type": "string",
-            "pattern": "^(ekubo|ekubo-advanced|aave|aerodrome|lido|merkl|morpho|sky|uniswap|moonpay|coinbase)([+, ](ekubo|ekubo-advanced|aave|aerodrome|lido|merkl|morpho|sky|uniswap|moonpay|coinbase))*$"
+            "pattern": "^(ekubo|ekubo-advanced|aave|aerodrome|curve|lido|merkl|morpho|sky|uniswap|moonpay|coinbase)([+, ](ekubo|ekubo-advanced|aave|aerodrome|curve|lido|merkl|morpho|sky|uniswap|moonpay|coinbase))*$"
           },
           "example": "ekubo+ekubo-advanced"
         }
@@ -384,6 +386,7 @@
               "ekubo-advanced",
               "aave",
               "aerodrome",
+              "curve",
               "lido",
               "merkl",
               "morpho",
@@ -562,6 +565,7 @@
               "ekubo-advanced",
               "aave",
               "aerodrome",
+              "curve",
               "lido",
               "merkl",
               "morpho",

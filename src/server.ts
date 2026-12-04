@@ -6,6 +6,7 @@ import {
 } from "./mcp-catalog.js";
 import { uniswapTools, uniswapCatalog } from "./uniswap/tools.js";
 import { safeTools, safeCatalog } from "./safe.js";
+import { curveTools, curveCatalog } from "./curve.js";
 import { xIdentityHandlers, xIdentityTools } from "./x-identity.js";
 import {
   createMoonPayBuyLink,
@@ -1415,6 +1416,7 @@ const LOCAL_TOOLS = new Set([
   "get_morpho_vaults",
   "get_sky_savings_deployment",
   "get_lido_deployment",
+  "get_curve_deployment",
 ]);
 
 // Preparation tools only return transaction plans; they never submit them or
@@ -1566,7 +1568,13 @@ const rampOutputSchemas: Record<string, z.ZodType | undefined> = {
   get_moonpay_sell_transaction: rampStatusOutputSchema,
   get_coinbase_offramp_transaction: rampStatusOutputSchema,
 };
-const namedOutputSchemas: Record<string, z.ZodType | undefined> = { ...informationalOutputSchemas, ...rampOutputSchemas };
+const namedOutputSchemas: Record<string, z.ZodType | undefined> = {
+  ...informationalOutputSchemas,
+  ...rampOutputSchemas,
+  // Curve's pool and position reads share Ekubo's current_state_query shape.
+  get_curve_pool: currentStateQueryOutputSchema,
+  get_curve_position: currentStateQueryOutputSchema,
+};
 
 export const publicToolCatalog = [
   {
@@ -2011,6 +2019,7 @@ export const publicToolCatalog = [
     inputSchema: z.toJSONSchema(prepareAerodromeIncentiveClaimSchema),
   },
   ...uniswapCatalog,
+  ...curveCatalog,
   {
     name: "get_lido_deployment",
     title: "Get the fixed Lido mainnet deployment",
@@ -3316,7 +3325,7 @@ export function createEkuboServer(
       }),
   );
 
-  for (const tool of [...uniswapTools, ...safeTools]) {
+  for (const tool of [...uniswapTools, ...curveTools, ...safeTools]) {
     registerCatalogTool(tool.name, tool.schema, tool.handler);
   }
   registerCatalogTool("get_lido_deployment", getLidoDeploymentSchema, () =>
@@ -3860,6 +3869,10 @@ const INSTRUCTION_SECTIONS: readonly InstructionSection[] = [
   {
     protocols: ["aerodrome"],
     text: `Aerodrome is Base-only with no data API: its Sugar lens contracts are the data pipeline. Call prepare_aerodrome_sugar_reads for the dataset you need, run the bundle through the user's wallet/RPC, and pass the pool, gauge, fee, and bribe addresses it returns straight to the prepare_aerodrome_* tools; this server cannot derive them, and a claim naming the wrong one succeeds while transferring nothing. Velodrome's SDKs carry Optimism addresses and a drifted position struct, so cross-check against get_aerodrome_deployment. A veNFT votes once per weekly epoch (a second attempt reverts with AlreadyVotedOrDeposited), a vote replaces the whole allocation, and staking an LP token in a gauge trades its trading fees for AERO emissions. Swaps stay with get_quotes_with_plans; prepare_aerodrome_gauge_claim collects an LP's emissions and prepare_aerodrome_incentive_claim a voter's fees and bribes, and they are not interchangeable.`,
+  },
+  {
+    protocols: ["curve"],
+    text: `Curve (Ethereum only): only stable-ng and twocrypto-ng pools are read. Require every current_state_query check before trusting a pool; on-chain values outrank Curve's API.`,
   },
 ];
 

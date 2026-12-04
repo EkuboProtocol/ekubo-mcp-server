@@ -1,0 +1,359 @@
+{
+ "success": true,
+ "data": {
+  "poolData": [
+   {
+    "id": "factory-twocrypto-366",
+    "address": "0x862CB4E988FB66E72f128d1183829f8c05B6c6A0",
+    "coinsAddresses": [
+     "0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E",
+     "0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf"
+    ],
+    "decimals": [
+     "18",
+     "8"
+    ],
+    "virtualPrice": "1021181700603682075",
+    "amplificationCoefficient": "50000",
+    "name": "Yield Basis cbBTC",
+    "symbol": "YB-cbBTC",
+    "totalSupply": "138759879251296012822881",
+    "implementationAddress": "0x04Fd6beC7D45EFA99a27D29FB94b55c56dD07223",
+    "priceOracle": 49584.8672646512,
+    "implementation": "twocrypto-optimized",
+    "assetTypeName": "unknown",
+    "coins": [
+     {
+      "address": "0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E",
+      "usdPrice": 0.9957662390156611,
+      "decimals": "18",
+      "isBasePoolLpToken": false,
+      "symbol": "crvUSD",
+      "name": "Curve.Fi USD Stablecoin",
+      "poolBalance": "15034783922110815227594433"
+     },
+     {
+      "address": "0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf",
+      "usdPrice": 49561.929256830845,
+      "decimals": "8",
+      "isBasePoolLpToken": false,
+      "symbol": "cbBTC",
+      "name": "Coinbase Wrapped BTC",
+      "poolBalance": "88707111136"
+     }
+    ],
+    "poolUrls": {
+     "swap": [
+      "https://www.curve.finance/dex/ethereum/pools/0x862CB4E988FB66E72f128d1183829f8c05B6c6A0",
+      "https://classic.curve.finance/factory-twocrypto-366"
+     ],
+     "deposit": [
+      "https://www.curve.finance/dex/ethereum/pools/0x862CB4E988FB66E72f128d1183829f8c05B6c6A0",
+      "https://classic.curve.finance/factory-twocrypto-366/deposit"
+     ],
+     "withdraw": [
+      "https://www.curve.finance/dex/ethereum/pools/0x862CB4E988FB66E72f128d1183829f8c05B6c6A0",
+      "https://classic.curve.finance/factory-twocrypto-366/withdraw"
+     ]
+    },
+    "lpTokenAddress": "0x862CB4E988FB66E72f128d1183829f8c05B6c6A0",
+    "usdTotal": 58936085.90753606,
+    "isMetaPool": false,
+    "usdTotalExcludingBasePool": 58936085.90753606,
+    "gaugeAddress": "0x5f1567558d0e1a685fe8eb78725fc2f9e8344ab4",
+    "gaugeRewards": [],
+    "gaugeCrvApy": [
+     0,
+     0
+    ],
+    "gaugeFutureCrvApy": [
+     0,
+     0
+    ],
+    "usesRateOracle": false,
+    "isBroken": false,
+    "hasMethods": {
+     "exchange_received": true,
+     "exchange_extended": false
+    },
+    "creationTs": 1779393887,
+    "creationBlockNumber": 25145899,
+    "blockchainId": "ethereum",
+    "registryId": "factory-twocrypto",
+    "factory": true
+   },
+   {
+    "id": "factory-stable-ng-42",
+    "address": "0x625E92624Bc2D88619ACCc1788365A69767f6200",
+    "coinsAddresses": [
+     "0x6c3ea9036406852006290770BEdFcAbA0e23A0e8",
+     "0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E"
+    ],
+    "decimals": [
+     "6",
+     "18"
+    ],
+    "virtualPrice": "1009187568944628642",
+    "amplificationCoefficient": "2000",
+    "totalSupply": "42054061727128927089293409",
+    "name": "pyUSD/crvUSD",
+    "implementationAddress": "0xDCc91f930b42619377C200BA05b7513f2958b202",
+    "symbol": "PYcrvUSD",
+    "implementation": "plainstableng",
+    "assetTypeName": "unknown",
+    "coins": [
+     {
+      "address": "0x6c3ea9036406852006290770BEdFcAbA0e23A0e8",
+      "usdPrice": 1.000081520920796,
+      "decimals": "6",
+      "isBasePoolLpToken": false,
+      "symbol": "PYUSD",
+      "name": "PayPal USD",
+      "poolBalance": "4989611918773"
+     },
+     {
+      "address": "0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E",
+      "usdPrice": 0.9957663247194899,
+      "decimals": "18",
+      "isBasePoolLpToken": false,
+      "symbol": "crvUSD",
+      "name": "Curve.Fi USD Stablecoin",
+      "poolBalance": "37465771774113841147564911"
+     }
+    ],
+    "poolUrls": {
+     "swap": [
+      "https://www.curve.finance/dex/ethereum/pools/0x625E92624Bc2D88619ACCc1788365A69767f6200",
+      "https://classic.curve.finance/factory-stable-ng-42"
+     ],
+     "deposit": [
+      "https://www.curve.finance/dex/ethereum/pools/0x625E92624Bc2D88619ACCc1788365A69767f6200",
+      "https://classic.curve.finance/factory-stable-ng-42/deposit"
+     ],
+     "withdraw": [
+      "https://www.curve.finance/dex/ethereum/pools/0x625E92624Bc2D88619ACCc1788365A69767f6200",
+      "https://classic.curve.finance/factory-stable-ng-42/withdraw"
+     ]
+    },
+    "lpTokenAddress": "0x625E92624Bc2D88619ACCc1788365A69767f6200",
+    "usdTotal": 42297172.538819574,
+    "isMetaPool": false,
+    "usdTotalExcludingBasePool": 42297172.538819574,
+    "gaugeAddress": "0xf69fb60b79e463384b40dbfdfb633ab5a863c9a2",
+    "gaugeRewards": [
+     {
+      "gaugeAddress": "0xf69fb60b79e463384b40dbfdfb633ab5a863c9a2",
+      "tokenPrice": 0.0673355903460597,
+      "name": "Yield Basis",
+      "symbol": "YB",
+      "decimals": "18",
+      "tokenAddress": "0x01791F726B4103694969820be083196cC7c045fF",
+      "apy": 0
+     },
+     {
+      "gaugeAddress": "0xf69fb60b79e463384b40dbfdfb633ab5a863c9a2",
+      "tokenPrice": 0.14943487087500001,
+      "name": "Curve DAO Token",
+      "symbol": "CRV",
+      "decimals": "18",
+      "tokenAddress": "0xD533a949740bb3306d119CC777fa900bA034cd52",
+      "apy": 0
+     }
+    ],
+    "gaugeCrvApy": [
+     0.5780875206670896,
+     1.4452188016677239
+    ],
+    "gaugeFutureCrvApy": [
+     0.5779018403264433,
+     1.4447546008161083
+    ],
+    "usesRateOracle": false,
+    "isBroken": false,
+    "hasMethods": {
+     "exchange_received": true,
+     "exchange_extended": false
+    },
+    "creationTs": 1703109587,
+    "creationBlockNumber": 18829945,
+    "blockchainId": "ethereum",
+    "registryId": "factory-stable-ng",
+    "factory": true
+   },
+   {
+    "id": "0",
+    "address": "0xbEbc44782C7dB0a1A60Cb6fe97d0b483032FF1C7",
+    "coinsAddresses": [
+     "0x6B175474E89094C44Da98b954EedeAC495271d0F",
+     "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+     "0xdAC17F958D2ee523a2206206994597C13D831ec7",
+     "0x0000000000000000000000000000000000000000"
+    ],
+    "decimals": [
+     "18",
+     "6",
+     "6",
+     "0"
+    ],
+    "virtualPrice": "1039823717521404488",
+    "amplificationCoefficient": "4000",
+    "totalSupply": "153892243230715840157678846",
+    "name": "Curve.fi DAI/USDC/USDT",
+    "assetType": "0",
+    "lpTokenAddress": "0x6c3F90f043a72FA612cbac8115EE7e52BDe6E490",
+    "priceOracle": null,
+    "priceOracles": null,
+    "symbol": "3Crv",
+    "implementation": "",
+    "assetTypeName": "usd",
+    "coins": [
+     {
+      "address": "0x6B175474E89094C44Da98b954EedeAC495271d0F",
+      "usdPrice": 0.9998950276858739,
+      "decimals": "18",
+      "isBasePoolLpToken": false,
+      "symbol": "DAI",
+      "name": "Dai Stablecoin",
+      "poolBalance": "22541180323979748120558122"
+     },
+     {
+      "address": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+      "usdPrice": 1,
+      "decimals": "6",
+      "isBasePoolLpToken": false,
+      "symbol": "USDC",
+      "name": "USD Coin",
+      "poolBalance": "22876394888583"
+     },
+     {
+      "address": "0xdAC17F958D2ee523a2206206994597C13D831ec7",
+      "usdPrice": 1,
+      "decimals": "6",
+      "isBasePoolLpToken": false,
+      "symbol": "USDT",
+      "name": "Tether USD",
+      "poolBalance": "114624133127998"
+     }
+    ],
+    "poolUrls": {
+     "swap": [
+      "https://www.curve.finance/dex/ethereum/pools/0xbEbc44782C7dB0a1A60Cb6fe97d0b483032FF1C7",
+      "https://classic.curve.finance/3pool"
+     ],
+     "deposit": [
+      "https://www.curve.finance/dex/ethereum/pools/0xbEbc44782C7dB0a1A60Cb6fe97d0b483032FF1C7",
+      "https://classic.curve.finance/3pool/deposit"
+     ],
+     "withdraw": [
+      "https://www.curve.finance/dex/ethereum/pools/0xbEbc44782C7dB0a1A60Cb6fe97d0b483032FF1C7",
+      "https://classic.curve.finance/3pool/withdraw"
+     ]
+    },
+    "usdTotal": 160039342.140699,
+    "isMetaPool": false,
+    "usdTotalExcludingBasePool": 160039342.140699,
+    "gaugeAddress": "0xbfcf63294ad7105dea65aa58f8ae5be2d9d0952a",
+    "gaugeRewards": [],
+    "gaugeCrvApy": [
+     5.882184914244333e-06,
+     1.4705462285610832e-05
+    ],
+    "gaugeFutureCrvApy": [
+     5.670809781306687e-06,
+     1.4177024453266716e-05
+    ],
+    "usesRateOracle": false,
+    "isBroken": false,
+    "hasMethods": {
+     "exchange_received": false,
+     "exchange_extended": false
+    },
+    "creationTs": 1599422178,
+    "creationBlockNumber": 10809473,
+    "blockchainId": "ethereum",
+    "registryId": "main"
+   },
+   {
+    "id": "factory-stable-ng-11",
+    "address": "0xF55B0f6F2Da5ffDDb104b58a60F2862745960442",
+    "coinsAddresses": [
+     "0x4c9EDD5852cd905f086C759E8383e09bff1E68B3",
+     "0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E"
+    ],
+    "decimals": [
+     "18",
+     "18"
+    ],
+    "virtualPrice": "1016567428612695377",
+    "amplificationCoefficient": "300",
+    "totalSupply": "293783254589970483647765",
+    "name": "USDe-crvUSD",
+    "implementationAddress": "0x933f4769DCC27fC7345D9d5975AE48EC4D0F829C",
+    "symbol": "USDecrvUSD",
+    "implementation": "plainstableng-old",
+    "assetTypeName": "unknown",
+    "coins": [
+     {
+      "address": "0x4c9EDD5852cd905f086C759E8383e09bff1E68B3",
+      "usdPrice": 0.9997379357139036,
+      "decimals": "18",
+      "isBasePoolLpToken": false,
+      "symbol": "USDe",
+      "name": "USDe",
+      "poolBalance": "90439732496259647992964"
+     },
+     {
+      "address": "0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E",
+      "usdPrice": 0.9957663247194899,
+      "decimals": "18",
+      "isBasePoolLpToken": false,
+      "symbol": "crvUSD",
+      "name": "Curve.Fi USD Stablecoin",
+      "poolBalance": "208302153743526631821069"
+     }
+    ],
+    "poolUrls": {
+     "swap": [
+      "https://www.curve.finance/dex/ethereum/pools/0xF55B0f6F2Da5ffDDb104b58a60F2862745960442",
+      "https://classic.curve.finance/factory-stable-ng-11"
+     ],
+     "deposit": [
+      "https://www.curve.finance/dex/ethereum/pools/0xF55B0f6F2Da5ffDDb104b58a60F2862745960442",
+      "https://classic.curve.finance/factory-stable-ng-11/deposit"
+     ],
+     "withdraw": [
+      "https://www.curve.finance/dex/ethereum/pools/0xF55B0f6F2Da5ffDDb104b58a60F2862745960442",
+      "https://classic.curve.finance/factory-stable-ng-11/withdraw"
+     ]
+    },
+    "lpTokenAddress": "0xF55B0f6F2Da5ffDDb104b58a60F2862745960442",
+    "usdTotal": 297836.3015366739,
+    "isMetaPool": false,
+    "usdTotalExcludingBasePool": 297836.3015366739,
+    "gaugeAddress": "0xaa8b8643a29cecb5de7b4ea115d04384c041423f",
+    "gaugeRewards": [],
+    "gaugeCrvApy": [
+     0,
+     0
+    ],
+    "gaugeFutureCrvApy": [
+     0,
+     0
+    ],
+    "usesRateOracle": false,
+    "isBroken": false,
+    "hasMethods": {
+     "exchange_received": true,
+     "exchange_extended": false
+    },
+    "creationTs": 1700092415,
+    "creationBlockNumber": 18580694,
+    "blockchainId": "ethereum",
+    "registryId": "factory-stable-ng",
+    "factory": true
+   }
+  ],
+  "tvl": 261570436.88859132
+ },
+ "generatedTimeMs": 1796412969433
+}

@@ -1,0 +1,38 @@
+{
+ "success": true,
+ "data": {
+  "baseApys": [
+   {
+    "address": "0xbEbc44782C7dB0a1A60Cb6fe97d0b483032FF1C7",
+    "latestDailyApyPcent": 0,
+    "latestWeeklyApyPcent": 0,
+    "additionalApyPcentFromLsts": null
+   },
+   {
+    "address": "0x862CB4E988FB66E72f128d1183829f8c05B6c6A0",
+    "latestDailyApyPcent": 19.89,
+    "latestWeeklyApyPcent": 15.48,
+    "additionalApyPcentFromLsts": null
+   },
+   {
+    "address": "0xF55B0f6F2Da5ffDDb104b58a60F2862745960442",
+    "latestDailyApyPcent": 0.89,
+    "latestWeeklyApyPcent": 0.58,
+    "additionalApyPcentFromLsts": null
+   },
+   {
+    "address": "0x625E92624Bc2D88619ACCc1788365A69767f6200",
+    "latestDailyApyPcent": 0.58,
+    "latestWeeklyApyPcent": 0.47,
+    "additionalApyPcentFromLsts": null
+   },
+   {
+    "address": "0xD27B00B6386172FC915F79a06B1374df2Da57d19",
+    "latestDailyApyPcent": 0,
+    "latestWeeklyApyPcent": 0,
+    "additionalApyPcentFromLsts": null
+   }
+  ]
+ },
+ "generatedTimeMs": 1796413314357
+}
