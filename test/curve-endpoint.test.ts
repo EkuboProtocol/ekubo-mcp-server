@@ -176,6 +176,38 @@ describe("Curve tools are discoverable", () => {
     expect(await root.text()).toContain("/mcp/curve");
   });
 
+  it("serves the use-curve skill and names it in the instructions", async () => {
+    const init = await rpc("/mcp/curve", "initialize", {
+      protocolVersion: "2025-11-25",
+      capabilities: {},
+      clientInfo: { name: "curve-skill-test", version: "1" },
+    });
+    const instructions = init.result.instructions as string;
+    expect(instructions).toContain("ekubo://skills/use-curve");
+    expect(instructions).toContain("Only gauge-staked LP earns CRV and most Merkl incentives");
+    expect(instructions).toContain("prepare_merkl_claim");
+
+    const uris = ((await rpc("/mcp/curve", "resources/list")).result.resources as Json[]).map((r) => r.uri);
+    expect(uris).toEqual(
+      expect.arrayContaining(["ekubo://skills/use-curve", "ekubo://skills/use-curve/references/discovery.md"]),
+    );
+    // A Merkl-only client is not offered the Curve skill.
+    const merkl = ((await rpc("/mcp/merkl", "resources/list")).result.resources as Json[]).map((r) => r.uri);
+    expect(merkl).not.toContain("ekubo://skills/use-curve");
+
+    const skill = (await rpc("/mcp/curve", "resources/read", { uri: "ekubo://skills/use-curve" })).result
+      .contents[0].text as string;
+    expect(skill).toContain("name: use-curve");
+    // Every tool the workflow names exists, and Merkl claims are pointed elsewhere.
+    for (const name of names) expect(skill).toContain(name);
+    expect(skill).toContain("prepare_merkl_claim");
+    expect(skill).toContain(PYUSD_GAUGE);
+
+    const http = await worker.fetch(new Request("https://mcp.ekubo.org/skills/use-curve/SKILL.md"), env, context);
+    expect(http.status).toBe(200);
+    expect(await http.text()).toBe(skill);
+  });
+
   it("returns the fixed deployment without any request", async () => {
     fetchSpy = curveApi();
     const result = await call("get_curve_deployment", {});

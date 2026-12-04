@@ -1,5 +1,7 @@
 import aerodromeSkill from "../skills/use-aerodrome/SKILL.md";
 import aerodromeDiscovery from "../skills/use-aerodrome/references/discovery.md";
+import curveSkill from "../skills/use-curve/SKILL.md";
+import curveDiscovery from "../skills/use-curve/references/discovery.md";
 import lidoSkill from "../skills/use-lido/SKILL.md";
 import lidoDiscovery from "../skills/use-lido/references/discovery.md";
 import merklSkill from "../skills/use-merkl/SKILL.md";
@@ -45,6 +47,14 @@ export const PROTOCOL_SKILLS = [
       "Direct Aerodrome discovery through the Sugar lens contracts and safe v2, gauge, and ve(3,3) transaction preparation",
     skill: aerodromeSkill,
     reference: aerodromeDiscovery,
+  },
+  {
+    name: "use-curve",
+    title: "Use Curve",
+    description:
+      "Curve Ethereum pool discovery, wallet-confirmed reads and safe deposit, gauge stake, claim and withdraw preparation",
+    skill: curveSkill,
+    reference: curveDiscovery,
   },
 ] as const;
 

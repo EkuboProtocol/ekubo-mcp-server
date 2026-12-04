@@ -4,11 +4,11 @@ exports[`Google Connected Apps wire contract pins registration-relevant tools an
 {
   "/mcp/ekubo": {
     "count": 20,
-    "sha256": "5c3dde144c1873e886c87880e5b4d6d4d8f1314f0a3901c9324723d58d56459f",
+    "sha256": "e3037724ecdfe028b9b26f04b950d8d3009635101750ebc3f05b8b8ae6b5c3e8",
   },
   "/mcp/ekubo-advanced": {
     "count": 16,
-    "sha256": "e5f3ef44da53f4ce90da367cbf958dc537f49dd8f31a244637ccb0f8678c8b2d",
+    "sha256": "5efa2d23780f7f9ca2cdce84d08cfaf1b1fadb00fb9a4499a915e27dd24fe450",
   },
 }
 `;

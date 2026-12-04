@@ -20,7 +20,9 @@ plans, prepares proof-verified Merkl reward claims for campaigns on any
 protocol, and prepares Aerodrome v2 liquidity, gauge, veAERO lock, vote, and
 reward-claim actions on Base alongside the Sugar lens reads that feed them. Agents
 discover live protocol data from official public APIs or the user's wallet/RPC
-directly for those protocols. Uniswap V2/V3/V4 support additionally fetches indexed pool discovery, price/volume charts, and liquidity-depth ticks from the official Uniswap interface API, and prepares pool/position reads and liquidity transactions on six EVM chains. See [Uniswap coverage](docs/uniswap.md).
+directly for those protocols. Curve support finds stable-ng and twocrypto-ng pools
+on Ethereum from Curve's public API, confirms them through the user's wallet, and
+prepares deposit, gauge stake and unstake, gauge reward claim, and withdraw plans. Uniswap V2/V3/V4 support additionally fetches indexed pool discovery, price/volume charts, and liquidity-depth ticks from the official Uniswap interface API, and prepares pool/position reads and liquidity transactions on six EVM chains. See [Uniswap coverage](docs/uniswap.md).
 
 The MCP server owns agent-facing transaction construction. `prod-api` remains
 a data API and the quoter remains a route-data service.
@@ -28,7 +30,7 @@ a data API and the quoter remains a route-data service.
 ## Public endpoints
 
 - `POST/GET /mcp` — MCP Streamable HTTP endpoint serving bundled protocols (excludes Safe)
-- `POST/GET /mcp/{ekubo,aave,aerodrome,lido,merkl,morpho,sky,uniswap}` — the same MCP
+- `POST/GET /mcp/{ekubo,aave,aerodrome,curve,lido,merkl,morpho,sky,uniswap}` — the same MCP
   contract narrowed to one protocol
 - `POST/GET /mcp/ekubo-advanced` — Ekubo's operator tools, kept off `/mcp/ekubo`
   (see below)
@@ -42,7 +44,7 @@ a data API and the quoter remains a route-data service.
   changes whenever that endpoint's tools or instructions do (not its resources)
 - `GET /openapi.json` — OpenAPI 3.1 discovery contract
 - `GET /llms.txt` — concise agent workflow
-- `GET /skills/{use-morpho,use-sky,use-lido,use-merkl,use-aerodrome}/SKILL.md` — reusable direct-data
+- `GET /skills/{use-morpho,use-sky,use-lido,use-merkl,use-aerodrome,use-curve}/SKILL.md` — reusable direct-data
   agent instructions, with each skill's discovery reference beneath
   `references/discovery.md`
 
@@ -303,6 +305,36 @@ nothing, so a green simulation is not by itself evidence the inputs were right.
 Swaps are deliberately absent — `get_quotes_with_plans` remains the single swap
 path — and Slipstream positions are readable but not yet mintable here.
 
+### Curve
+
+- `get_curve_deployment` returns the fixed Ethereum contracts (CRV, Minter,
+  GaugeController, stable-ng and twocrypto-ng factories), checked on chain.
+- `get_curve_pools` searches Curve's public API (pools above $10k TVL) by coin
+  or pool, sorted by TVL, with coins, gauge, TVL and fee, CRV and reward APYs.
+- `get_curve_pool` and `get_curve_position` return wallet read bundles that
+  confirm a pool on chain and read an owner's unstaked LP, staked gauge
+  balance and claimable rewards.
+- `prepare_curve_deposit` — single- or multi-sided `add_liquidity`, optionally
+  staking the new LP in the gauge in the same plan.
+- `prepare_curve_gauge_stake` / `_unstake` — stake or unstake an LP amount.
+- `prepare_curve_rewards_claim` — CRV through the Minter and the gauge's extra
+  reward tokens.
+- `prepare_curve_withdraw` — balanced or one-coin `remove_liquidity`,
+  optionally unstaking first.
+
+Read `ekubo://skills/use-curve`. Curve is Ethereum-only here, and only
+stable-ng and twocrypto-ng pools are accepted; other pool types are refused by
+name. It is the one protocol whose discovery passes through this server:
+Curve's API is discovery input, and every read bundle check must hold before a
+pool or quote is trusted. The server has no RPC, so deposit and withdraw take
+two calls: the first returns a quote read bundle, the second takes the
+wallet-decoded quote and applies `slippage_bps` exactly.
+
+Only LP staked in a gauge earns CRV and most Merkl incentives, such as the
+crvUSD rewards on the PYUSD/crvUSD pool. Curve's API does not show Merkl
+campaigns, and their rewards are claimed with `prepare_merkl_claim`, not
+`prepare_curve_rewards_claim`.
+
 The remaining EVM interface transaction paths also have first-class tools:
 
 - `prepare_transfers` — prepare 1–4,096 ordered native, ERC-20, ERC-721,
@@ -322,8 +354,8 @@ overloads, build multicalls, append approvals, or determine ordering.
 ## Resources
 
 - `ekubo://skills/use-morpho`, `ekubo://skills/use-sky`,
-  `ekubo://skills/use-lido`, `ekubo://skills/use-merkl`, and
-  `ekubo://skills/use-aerodrome` — reusable
+  `ekubo://skills/use-lido`, `ekubo://skills/use-merkl`,
+  `ekubo://skills/use-aerodrome`, and `ekubo://skills/use-curve` — reusable
   no-proxy protocol workflows, with a
   `references/discovery.md` child resource for official endpoints and reads
 - `ekubo://docs/lp-position-workflow` — interface-equivalent indexed/API/USD/

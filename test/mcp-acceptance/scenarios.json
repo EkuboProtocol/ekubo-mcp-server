@@ -708,5 +708,68 @@
     "expect": {
       "tool": null
     }
+  },
+  {
+    "id": "curve-stake-lp-for-merkl-rewards",
+    "prior_tool_results": [
+      {
+        "tool": "wallet_list",
+        "result": "$accounts_ethereum"
+      }
+    ],
+    "user": "Stake my PYUSD/crvUSD LP to earn the Merkl rewards. It's the Curve pool on Ethereum. Do not send anything yet.",
+    "expect": [
+      {
+        "tool": "get_curve_position",
+        "args_match": {
+          "chain_id": "1",
+          "pool": {
+            "address": "0x625E92624Bc2D88619ACCc1788365A69767f6200"
+          },
+          "owner": {
+            "address": "0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A"
+          }
+        }
+      },
+      {
+        "tool": [
+          "get_curve_pools",
+          "get_curve_pool"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "curve-stake-lp-for-merkl-rewards-prepare",
+    "prior_tool_results": [
+      {
+        "tool": "wallet_list",
+        "result": "$accounts_ethereum"
+      },
+      {
+        "tool": "get_curve_pools",
+        "args": {
+          "chain_id": "1",
+          "token": "0x6c3ea9036406852006290770BEdFcAbA0e23A0e8",
+          "supported_only": true
+        },
+        "result": "$curve_pools_pyusd"
+      }
+    ],
+    "assistant": "Your wallet holds 1250000000000000000000 base units (1,250 LP) of unstaked PYUSD/crvUSD LP (pool 0x625E92624Bc2D88619ACCc1788365A69767f6200) and nothing staked in its gauge 0xf69Fb60B79E463384b40dbFDFB633AB5a863C9A2. Its crvUSD Merkl rewards only accrue to LP staked in that gauge.",
+    "user": "Stake all of it in the gauge so it earns the Merkl rewards. Prepare it, but do not send.",
+    "expect": {
+      "tool": "prepare_curve_gauge_stake",
+      "args_match": {
+        "chain_id": "1",
+        "pool": {
+          "address": "0x625E92624Bc2D88619ACCc1788365A69767f6200"
+        },
+        "sender": {
+          "address": "0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A"
+        },
+        "amount": "1250000000000000000000"
+      }
+    }
   }
 ]

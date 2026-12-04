@@ -1,0 +1,95 @@
+---
+name: use-curve
+description: Find Curve pools on Ethereum, confirm them on chain through the user's wallet, and prepare guarded deposit, gauge stake, gauge reward claim, unstake and withdraw plans through the Ekubo MCP. Use for Curve stable-ng and twocrypto-ng liquidity, staking LP in a gauge to earn CRV or Merkl incentives, and claiming or exiting. Merkl incentives are claimed with the merkl tools, not here.
+---
+
+# Use Curve
+
+Curve is a stable and pegged-asset exchange. This server covers **Ethereum
+mainnet only**, and only **stable-ng** (`plainstableng`) and **twocrypto-ng**
+pools. Every other pool type is refused by name with
+`unsupported_curve_pool_type`; do not try to work around it.
+
+A stable-ng or twocrypto-ng pool is its own LP token (18 decimals), and each
+pool may have one **gauge** where the LP token is staked.
+
+## Workflow: find, deposit and stake, claim, withdraw
+
+1. Read `references/discovery.md` before acting. `get_curve_deployment`
+   returns the fixed contracts and rules without any request.
+2. **Find the pool.** Call `get_curve_pools` with a `token` (coin address) or
+   `pool` filter and `supported_only: true`. Results come from Curve's public
+   API, sorted by TVL, and page with `offset` / `page.next_offset`.
+3. **Confirm it.** Call `get_curve_pool` and run its
+   `current_state_query.read_calls_reference` through `wallet_batch_eth_call`.
+   Every check must hold; on-chain values outrank Curve's API.
+4. **Read the user's position** with `get_curve_position` and run its read
+   bundle: `lp_balance` is unstaked LP, `gauge_balance` is staked LP, plus
+   claimable CRV and extra rewards, all in base units.
+5. **Deposit**, optionally staking in the same plan: `prepare_curve_deposit`
+   with `amounts` in coin base units in `get_curve_pool` coin order (`0` skips
+   a coin), `slippage_bps`, and `stake: true` to stake. It is two calls:
+   the first returns `quote_query.read_calls_reference`; run it through
+   `wallet_batch_eth_call`, check it, then call again with the same arguments
+   plus `quoted_lp_amount` copied unchanged. Pass the returned
+   `execution_plan_reference` to the wallet.
+6. **Stake LP already held** with `prepare_curve_gauge_stake` and an LP
+   `amount` in base units, usually the `lp_balance` from step 4.
+7. **Claim** CRV and the gauge's extra reward tokens with
+   `prepare_curve_rewards_claim`.
+8. **Exit** with `prepare_curve_withdraw`: omit `coin` for every coin in
+   proportion or name one coin, and set `unstake_first: true` to unstake staked
+   LP in the same plan. It is two calls, like the deposit. To unstake without
+   withdrawing, use `prepare_curve_gauge_unstake`.
+
+Pass every `read_calls_reference` and `execution_plan_reference` unchanged to
+the wallet tools, run each plan's `onchain_validation` reads, simulate, and
+send that same simulation. Never compute minimums or build calldata yourself.
+
+## What earns what
+
+Say this plainly to the user, because it is what agents get wrong:
+
+- **Holding the LP token** earns trading fees only (`base_daily` /
+  `base_weekly` APY).
+- **Staking it in the gauge** keeps the trading fees and adds CRV emissions
+  (`crv_min` unboosted to `crv_max` at the full 2.5x veCRV boost) plus any
+  extra gauge reward tokens.
+- **Merkl incentives** are a separate stream paid by a campaign through
+  Merkl, and Curve's API does not show them. Most Curve campaigns pay only LP
+  **staked in the gauge**: holding the LP token alone does not qualify. The
+  PYUSD/crvUSD pool (`0x625E92624Bc2D88619ACCc1788365A69767f6200`, gauge
+  `0xf69Fb60B79E463384b40dbFDFB633AB5a863C9A2`) is the example: its crvUSD
+  rewards come through Merkl.
+
+So "stake my LP to earn the Merkl rewards" is `prepare_curve_gauge_stake` here
+(or `prepare_curve_deposit` with `stake: true` for new liquidity), and the
+rewards are later claimed with the merkl tools.
+
+## Merkl rewards
+
+Read `ekubo://skills/use-merkl`. Find campaigns with Merkl's
+`GET https://api.merkl.xyz/v4/opportunities?chainId=1` (filter by the pool
+address as `identifier`), read the user's rewards from
+`https://api.merkl.xyz/v4/users/{address}/rewards/summary`, and claim with
+`prepare_merkl_claim`. `prepare_curve_rewards_claim` does **not** claim Merkl
+rewards, and `prepare_merkl_claim` does not claim CRV.
+
+## Safety gates
+
+- Stop if the chain is not Ethereum mainnet (`1`).
+- Stop if any read-bundle check fails: the pool is not what Curve's API says.
+- Stop before staking if `gauge_is_killed` is true, or say plainly that the
+  gauge pays no CRV. A pool with no gauge (`curve_pool_has_no_gauge`) cannot
+  be staked, so nothing there earns gauge-only Merkl campaigns.
+- `slippage_bps` has no default. Use the user's number exactly; Curve pools
+  take no deadline, so the minimum is the only bound. Simulate immediately
+  before authorizing and re-quote after any revert; never widen on your own.
+- `stake: true` stakes `min_mint_amount`, the quote less slippage. Any LP
+  minted above it stays unstaked: read `get_curve_position` afterwards and
+  stake the remaining `lp_balance` with `prepare_curve_gauge_stake`.
+- Unstaking does not claim. Tell the user about non-zero claimable CRV, extra
+  rewards or Merkl rewards before they exit.
+- Pools holding native ETH are refused; use one with WETH.
+- Swaps do not belong here. Use `get_quotes_with_plans`. crvUSD minting,
+  LlamaLend, veCRV locking and voting, and other chains are not supported.

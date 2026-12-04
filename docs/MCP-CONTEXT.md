@@ -54,7 +54,12 @@ stock-split token's price or amount wrong by the split ratio.
 And: the `/mcp/curve` tools budget grew from 5,000 to 12,000 characters (largest tool
 2,200) for the five Curve preparation tools (deposit, gauge stake and unstake, reward
 claim, withdraw), whose two-call quote/resume arguments must be named in the schema
-so an agent never computes a minimum itself.
+so an agent never computes a minimum itself. The `use-curve` skill then grew `/mcp`
+instructions from 9,000 to 9,200 characters and resources from 4,200 to 4,400, and
+`/mcp/curve` resources from 300 to 850: the Curve line names the skill and says that
+only gauge-staked LP earns CRV and most Merkl incentives, claimed with
+`prepare_merkl_claim`, so "stake my LP for the Merkl rewards" reaches the gauge stake
+rather than a claim tool, and the skill is listed like every other protocol's.
 
 ## How the catalog is kept small
 

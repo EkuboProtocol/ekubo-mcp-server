@@ -130,7 +130,7 @@ export const PROTOCOLS: readonly ProtocolDescriptor[] = [
     title: "Curve",
     description:
       "Curve Ethereum pool discovery, wallet reads and deposit, gauge stake, reward claim and withdraw plans for stable-ng and twocrypto-ng pools",
-    skill: null,
+    skill: "use-curve",
     tools: curveTools.map((tool) => tool.name),
   },
   {
