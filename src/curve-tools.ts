@@ -59,7 +59,7 @@ export const curveTools = [
   tool(
     "get_curve_pool",
     "Read one Curve pool, confirmed on chain",
-    "Return one stable-ng or twocrypto-ng Ethereum pool from Curve's API (coins, LP token, gauge, APYs), its live Merkl campaigns and total_apr_pct, plus current_state_query.read_calls_reference: run it with wallet_batch_eth_call, then call again with results (the wallet's results array, undecoded) to have the server confirm the factory, implementation, coins and gauge on chain and return decoded live balances, fee, A and LP supply. Any other pool type is refused with unsupported_curve_pool_type.",
+    "Return one stable-ng or twocrypto-ng Ethereum pool from Curve's API (coins, LP token, gauge, APYs), its live Merkl campaigns and total_apr_pct, plus current_state_query.read_calls_reference: run it with wallet_batch_eth_call, then call again with results (the wallet's results array, undecoded) to have the server confirm the factory, implementation, coins and gauge on chain and return decoded live balances, fee, A and LP supply. With policy_caps, the confirmed result adds suggested_policy_rules: Cloud Wallet allow rules that let every Curve plan for this pool run unattended. Any other pool type is refused with unsupported_curve_pool_type.",
     getCurvePoolSchema,
     (input) => getCurvePool(input),
   ),

@@ -55,7 +55,7 @@ const ENDPOINTS: Record<string, Budget> = {
   "/mcp/ekubo-advanced": { instructions: 4_650, tools: 20_000, tool: 2_000, resources: 900 },
   "/mcp/aave": { instructions: 4_750, tools: 8_500, tool: 1_500, resources: 300 },
   "/mcp/aerodrome": { instructions: 5_450, tools: 15_000, tool: 2_200, resources: 850 },
-  "/mcp/curve": { instructions: 4_400, tools: 15_500, tool: 2_800, resources: 850 },
+  "/mcp/curve": { instructions: 4_400, tools: 16_000, tool: 2_800, resources: 850 },
   "/mcp/lido": { instructions: 4_750, tools: 5_100, tool: 1_200, resources: 750 },
   "/mcp/merkl": { instructions: 5_250, tools: 2_400, tool: 1_600, resources: 750 },
   "/mcp/morpho": { instructions: 4_750, tools: 5_300, tool: 1_800, resources: 750 },

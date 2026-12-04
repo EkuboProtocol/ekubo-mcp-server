@@ -1,6 +1,6 @@
 ---
 name: use-curve
-description: Find Curve pools on Ethereum, confirm them on chain through the user's wallet, and prepare guarded deposit, gauge stake, gauge reward claim, unstake and withdraw plans through the Ekubo MCP. Use for Curve stable-ng and twocrypto-ng liquidity, staking LP in a gauge to earn CRV or Merkl incentives, and claiming or exiting. Merkl incentives are claimed with the merkl tools, not here.
+description: Find Curve pools on Ethereum, confirm them on chain through the user's wallet, and prepare guarded deposit, gauge stake, gauge reward claim, unstake and withdraw plans through the Ekubo MCP. Use for Curve stable-ng and twocrypto-ng liquidity, staking LP in a gauge to earn CRV or Merkl incentives, claiming or exiting, and Cloud Wallet policy rules for automated farming. Merkl incentives are claimed with the merkl tools, not here.
 ---
 
 # Use Curve
@@ -66,6 +66,34 @@ reports. A failed or missing call returns `curve_read_failed`. Never invent or
 Pass every `read_calls_reference` and `execution_plan_reference` unchanged to
 the wallet tools, run each plan's `onchain_validation` reads, simulate, and
 send that same simulation. Never compute minimums or build calldata yourself.
+
+## Automated farming with Cloud Wallet
+
+Plans run unattended only when the wallet's transaction policy allows every
+call in them; an unmatched call waits for the owner. Do not write Curve rules
+by hand: a signature or argument that differs from the plans' calldata sends
+every plan to review. Instead:
+
+1. Ask the owner for per-call caps: one per coin in `get_curve_pool` coin
+   order, in that coin's base units, and one for LP (18 decimals). They bound
+   each call, not a total over time.
+2. Call `get_curve_pool` with `policy_caps: { max_coin_amounts, max_lp_amount }`,
+   run its read bundle, and call again with the same `policy_caps` plus
+   `results`. Once every on-chain check holds, the result carries
+   `suggested_policy_rules.rules`.
+3. Read the account's policy with `wallet_get_transaction_policy`. Insert the
+   rules unchanged before any trailing catch-all `review` or `deny` rule (the
+   first matching rule decides), keep every other rule and `maxTxFee`, and send
+   the whole policy with `wallet_propose_transaction_policy`. Nothing is
+   automated until the owner saves it with their passkey.
+
+The rules cover deposits (staked or not), gauge stake and unstake, CRV and
+extra-reward claims, and balanced or one-coin withdrawals for that one pool:
+approvals only to the pool, the deposit-and-stake zap and the gauge; every
+receiver is the account itself; Minter `mint` only for this gauge. They check
+that minimums are positive but cannot compare them with a fresh quote, so send
+only plans the `prepare_curve_*` tools return. Merkl claims, swaps and other
+pools still go to review. Re-run it after a gauge change.
 
 ## What earns what
 
