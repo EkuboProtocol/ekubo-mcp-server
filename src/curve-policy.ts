@@ -142,8 +142,10 @@ function gaugeRules(ctx: CurvePolicyPool, gauge: Address, caps: PolicyCaps, depl
       coins: { all: [{ length: { eq: String(ctx.coins.length) } }, { each: { in: [...ctx.coins] } }] },
       amounts: { each: { lte: maxOf(caps.max_coin_amounts) } },
       min_mint_amount: POSITIVE,
-      use_underlying: { eq: "false" },
-      use_dynarray: { eq: ctx.type === "stable_ng" ? "true" : "false" },
+      // No predicate on the bool arguments use_underlying and use_dynarray: the
+      // wallet's policy schema rejected an eq on a bool when an owner proposed
+      // one. Pinning deposit, lp_token, gauge, coins and pool already keeps the
+      // zap to this pool; a wrong bool only makes the zap's pool call revert.
       pool: { eq: zeroAddress },
     }),
     rule(`Curve ${ctx.pool}: stake LP in its gauge, capped`, gauge, GAUGE_DEPOSIT, { value: { lte: caps.max_lp_amount } }),
