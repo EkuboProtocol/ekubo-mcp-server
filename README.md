@@ -311,7 +311,10 @@ path — and Slipstream positions are readable but not yet mintable here.
   GaugeController, stable-ng and twocrypto-ng factories, deposit-and-stake
   zap), checked on chain.
 - `get_curve_pools` searches Curve's public API (pools above $10k TVL) by coin
-  or pool, sorted by TVL, with coins, gauge, TVL and fee, CRV and reward APYs.
+  or pool, sorted by TVL or total APR, with coins, gauge, TVL, fee, CRV and
+  reward APYs, and live Merkl campaigns matched by pool, LP token or gauge
+  (reward token, APR, daily rewards, end, gauge-stake requirement).
+  `get_curve_pool` carries the same Merkl campaigns.
 - `get_curve_pool` and `get_curve_position` return wallet read bundles that
   confirm a pool on chain and read an owner's unstaked LP, staked gauge
   balance and claimable rewards; `get_curve_position` names the stake call for

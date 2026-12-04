@@ -10,6 +10,7 @@ import { z } from "zod";
 import { functionResultDecodePlan, readCallsBundle, type ReadCall } from "./abi-decode.js";
 import { ServiceError } from "./core.js";
 import { decodeWalletResults, requireChecks, walletResultsInput, type PoolCheck, type WalletResults } from "./curve-results.js";
+import { loadCurveMerkl, merklSourceSummary, poolMerkl, totalAprPct, type CurveMerklFeed } from "./curve-incentives.js";
 
 export const CURVE_CHAIN_ID = "1";
 export const CURVE_API_BASE_URL = "https://api.curve.finance/v1";
@@ -120,7 +121,12 @@ export const getCurvePoolsSchema = z.object({
     .boolean()
     .default(false)
     .describe("Only stable-ng and twocrypto-ng pools, which get_curve_pool and get_curve_position accept"),
-  limit: z.number().int().min(1).max(50).default(20).describe("Page size, sorted by TVL"),
+  sort_by: z
+    .enum(["tvl", "total_apr"])
+    .default("tvl")
+    .describe("tvl, or total_apr: fee + unboosted CRV + gauge reward APYs + Merkl APR"),
+  min_total_apr_pct: z.number().min(0).optional().describe("Only pools whose total_apr_pct is at least this percent"),
+  limit: z.number().int().min(1).max(50).default(20).describe("Page size"),
   offset: z.number().int().min(0).default(0).describe("Pass page.next_offset for the next page"),
 });
 const curvePoolArgs = z.object({
@@ -431,27 +437,51 @@ export function getCurveDeployment() {
   };
 }
 
+type PoolSummary = ReturnType<typeof poolSummary>;
+
+/** Adds the pool's live Merkl campaigns and the total APR estimate to an API summary. */
+function withIncentives(summary: PoolSummary, feed: CurveMerklFeed) {
+  const merkl = poolMerkl(feed, summary);
+  return { ...summary, merkl, total_apr_pct: totalAprPct(summary.apy_pct, merkl) };
+}
+
+const INCENTIVE_UNITS =
+  "merkl.apr_pct and total_apr_pct are percentages (total_apr_pct sums fee, unboosted CRV and gauge reward APYs with Merkl APRs, a ranking estimate); merkl.campaigns[].daily_rewards is reward-token base units per day";
+
+function sortPools(pools: ReturnType<typeof withIncentives>[], sortBy: "tvl" | "total_apr") {
+  return sortBy === "tvl"
+    ? pools.sort((a, b) => (b.tvl_usd ?? 0) - (a.tvl_usd ?? 0))
+    : pools.sort((a, b) => b.total_apr_pct - a.total_apr_pct);
+}
+
 export async function getCurvePools(
   raw: z.input<typeof getCurvePoolsSchema>,
   fetcher: Fetcher = fetch,
 ) {
   const input = getCurvePoolsSchema.parse(raw);
-  const [pools, baseApys] = await Promise.all([
+  const [pools, baseApys, feed] = await Promise.all([
     fetchCurvePools("big", fetcher),
     fetchBaseApys(fetcher),
+    loadCurveMerkl(fetcher),
   ]);
-  const matches = pools
-    .filter((pool) => matchesFilters(pool, input))
-    .sort((a, b) => (b.usdTotal ?? 0) - (a.usdTotal ?? 0));
+  const minApr = input.min_total_apr_pct ?? 0;
+  const matches = sortPools(
+    pools
+      .filter((pool) => matchesFilters(pool, input))
+      .map((pool) => withIncentives(poolSummary(pool, baseApys), feed))
+      .filter((pool) => pool.total_apr_pct >= minApr),
+    input.sort_by,
+  );
   const page = matches.slice(input.offset, input.offset + input.limit);
   const nextOffset = input.offset + page.length;
   return {
     protocol: "curve",
     chain_id: CURVE_CHAIN_ID,
     source: apiSource("big"),
+    merkl_source: merklSourceSummary(feed),
     units:
-      "coins[].balance is in the coin's base units; apy_pct values are percentages; tvl_usd and usd_price are USD",
-    pools: page.map((pool) => poolSummary(pool, baseApys)),
+      `coins[].balance is in the coin's base units; apy_pct values are percentages; tvl_usd and usd_price are USD; ${INCENTIVE_UNITS}`,
+    pools: page,
     page: {
       offset: input.offset,
       limit: input.limit,
@@ -459,7 +489,7 @@ export async function getCurvePools(
       next_offset: nextOffset < matches.length ? nextOffset : null,
     },
     next_step:
-      "Call get_curve_pool with a supported pool to confirm it on chain, or get_curve_position for an owner's holdings in it.",
+      "Call get_curve_pool with a supported pool to confirm it on chain, or get_curve_position for an owner's holdings in it. Merkl campaigns with stake_in_gauge_required pay only LP staked in the gauge; their rewards are claimed with prepare_merkl_claim (merkl protocol).",
   };
 }
 
@@ -621,13 +651,17 @@ export async function getCurvePool(
   fetcher: Fetcher = fetch,
 ) {
   const input = getCurvePoolSchema.parse(raw);
-  const { type, summary, coins, listing } = await supportedPool(input.pool, fetcher);
+  const [{ type, summary, coins, listing }, feed] = await Promise.all([
+    supportedPool(input.pool, fetcher),
+    loadCurveMerkl(fetcher),
+  ]);
   const reads = poolReads(type, summary.pool, coins, summary.gauge);
   const base = {
     protocol: "curve",
     chain_id: CURVE_CHAIN_ID,
     source: apiSource(listing),
-    ...summary,
+    merkl_source: merklSourceSummary(feed),
+    ...withIncentives(summary, feed),
     lp_decimals: LP_DECIMALS,
   };
   if (input.results !== undefined) return { ...base, onchain_state: confirmedPoolState(summary.pool, reads, input.results) };

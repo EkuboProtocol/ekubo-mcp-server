@@ -1,10 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, setSystemTime, spyOn } from "bun:test";
 import { decodeFunctionData, getAddress, keccak256, parseAbi, stringToHex } from "viem";
 import worker from "../src/index.js";
 import { fakeArtifactStore } from "./fake-r2.js";
 import bigListing from "./fixtures/curve-pools-big.json";
 import allExtra from "./fixtures/curve-pools-all-extra.json";
 import baseApys from "./fixtures/curve-base-apys.json";
+import merklOpportunities from "./fixtures/merkl-curve-opportunities.json";
 
 // Captured from https://api.curve.finance/v1 on 2026-12-04 and trimmed to five
 // pools: the PYUSD/crvUSD stable-ng example, a twocrypto-ng pool, the legacy
@@ -98,24 +99,34 @@ async function call(name: string, args: Json, path = "/mcp/curve") {
   return result;
 }
 
+// Captured from https://api.merkl.xyz/v4/opportunities?chainId=1&mainProtocolId=curve
+// on 2026-12-04 and trimmed: the PYUSD/crvUSD LP campaign (YIELD_BASIS_PID,
+// crvUSD), its child campaign on the gauge, and a bdUSD/MUSD pool absent from
+// the Curve fixture.
+const MERKL_OPPORTUNITIES =
+  "https://api.merkl.xyz/v4/opportunities?chainId=1&mainProtocolId=curve&status=LIVE&campaigns=true&items=100&page=";
+const MERKL_CRVUSD = "0x5D29949F8e64fA2f9cB2B1Fa190244b9413bc3Ea";
+
 let requested: string[] = [];
-function curveApi(overrides: { big?: () => Response; all?: () => Response; apys?: () => Response } = {}) {
+function curveApi(
+  overrides: { big?: () => Response; all?: () => Response; apys?: () => Response; merkl?: (page: number) => Response } = {},
+) {
   requested = [];
+  const routes: Record<string, () => Response> = {
+    "https://api.curve.finance/v1/getPools/big/ethereum": () => overrides.big?.() ?? Response.json(bigListing),
+    "https://api.curve.finance/v1/getPools/all/ethereum": () => overrides.all?.() ?? Response.json({
+      ...bigListing,
+      data: { ...bigListing.data, poolData: [...bigListing.data.poolData, ...allExtra.data.poolData] },
+    }),
+    "https://api.curve.finance/v1/getBaseApys/ethereum": () => overrides.apys?.() ?? Response.json(baseApys),
+  };
+  const merkl = (page: number) => overrides.merkl?.(page) ?? Response.json(page === 0 ? merklOpportunities : []);
   return spyOn(globalThis, "fetch").mockImplementation((async (input: RequestInfo | URL) => {
     const url = input.toString();
     requested.push(url);
-    if (url === "https://api.curve.finance/v1/getPools/big/ethereum") {
-      return overrides.big?.() ?? Response.json(bigListing);
-    }
-    if (url === "https://api.curve.finance/v1/getPools/all/ethereum") {
-      return overrides.all?.() ?? Response.json({
-        ...bigListing,
-        data: { ...bigListing.data, poolData: [...bigListing.data.poolData, ...allExtra.data.poolData] },
-      });
-    }
-    if (url === "https://api.curve.finance/v1/getBaseApys/ethereum") {
-      return overrides.apys?.() ?? Response.json(baseApys);
-    }
+    const route = routes[url];
+    if (route !== undefined) return route();
+    if (url.startsWith(MERKL_OPPORTUNITIES)) return merkl(Number(url.slice(MERKL_OPPORTUNITIES.length)));
     throw new Error(`unexpected upstream ${url}`);
   }) as typeof fetch);
 }
@@ -517,5 +528,151 @@ describe("Curve input and upstream errors", () => {
     });
     const result = await call("get_curve_pools", {});
     expect(result.structuredContent.page.total).toBe(4);
+  });
+});
+
+describe("Merkl incentives on Curve pools", () => {
+  // The fixture's campaigns run from 2026-07-24 to 2027-07-25.
+  beforeEach(() => setSystemTime(new Date("2026-12-04T12:00:00Z")));
+  afterEach(() => setSystemTime());
+
+  const ROOT = "5432355724925006027";
+  const GAUGE_CHILD = "18023558534703152440";
+
+  it("shows the PYUSD/crvUSD crvUSD campaigns on the pool read, counting the paying campaign once", async () => {
+    fetchSpy = curveApi();
+    const result = await call("get_curve_pool", { pool: PYUSD_POOL });
+    const content = result.structuredContent;
+    expect(requested.filter((url) => url.startsWith(MERKL_OPPORTUNITIES))).toEqual([`${MERKL_OPPORTUNITIES}0`]);
+    expect(content.merkl_source).toMatchObject({ status: "ok" });
+    const [root, child] = content.merkl.campaigns;
+    expect(root).toEqual({
+      campaign_id: "0xcadd8fc1759030eedf9fd3d21df2b566d9d0de1c1aa573197761716ac56d92bb",
+      merkl_campaign_id: ROOT,
+      opportunity: "https://app.merkl.xyz/opportunities/15756149298305157490",
+      name: "Provide liquidity to Curve PYUSD-crvUSD",
+      target: "lp_token",
+      target_token: PYUSD_POOL,
+      reward_token: { token: MERKL_CRVUSD, symbol: "crvUSD", decimals: 18 },
+      apr_pct: 106.29641970557526,
+      daily_rewards_usd: 124459.186610959,
+      daily_rewards: "125185093780839910604800",
+      distribution_type: "YIELD_BASIS_PID",
+      starts_at: "2026-07-24T19:57:59.000Z",
+      ends_at: "2027-07-24T19:57:59.000Z",
+      ends_at_unix: 1816459079,
+      stake_in_gauge_required: true,
+      requirement: expect.stringContaining("prepare_curve_gauge_stake"),
+      parent_merkl_campaign_id: null,
+      counted_in_apr: false,
+    });
+    expect(child).toMatchObject({
+      merkl_campaign_id: GAUGE_CHILD,
+      target: "gauge",
+      target_token: PYUSD_GAUGE,
+      reward_token: { token: MERKL_CRVUSD, symbol: "crvUSD" },
+      apr_pct: 105.12517964834234,
+      daily_rewards: "114951872861934071054336",
+      stake_in_gauge_required: true,
+      parent_merkl_campaign_id: ROOT,
+      counted_in_apr: true,
+    });
+    // The gauge child pays the same rewards the root funds, so only it is counted.
+    expect(content.merkl.apr_pct).toBe(105.12517964834234);
+    expect(content.total_apr_pct).toBeCloseTo(0.47 + 0.5780875206670896 + 105.12517964834234, 10);
+    // The on-chain confirmation bundle is unchanged.
+    expect(content.current_state_query.read_calls_reference.kind).toBe("artifact_reference");
+  });
+
+  it("lists campaigns in get_curve_pools and sorts and filters by total APR", async () => {
+    fetchSpy = curveApi();
+    const byTvl = (await call("get_curve_pools", { supported_only: true })).structuredContent;
+    expect(byTvl.pools.map((pool: Json) => pool.pool)).toEqual([TWOCRYPTO_POOL, PYUSD_POOL]);
+    expect(byTvl.pools[0].merkl).toEqual({ apr_pct: 0, campaigns: [] });
+    expect(byTvl.pools[1].merkl.campaigns).toHaveLength(2);
+
+    const byApr = (await call("get_curve_pools", { sort_by: "total_apr" })).structuredContent;
+    expect(byApr.pools[0].pool).toBe(PYUSD_POOL);
+    const totals = byApr.pools.map((pool: Json) => pool.total_apr_pct);
+    expect(totals).toEqual([...totals].sort((a, b) => b - a));
+
+    const filtered = (await call("get_curve_pools", { min_total_apr_pct: 50 })).structuredContent;
+    expect(filtered.pools.map((pool: Json) => pool.pool)).toEqual([PYUSD_POOL]);
+    expect(filtered.page.total).toBe(1);
+  });
+
+  it("rejects a malformed sort_by or negative min_total_apr_pct before any upstream call", async () => {
+    fetchSpy = curveApi();
+    for (const [args, argument] of [
+      [{ sort_by: "apr" }, "sort_by"],
+      [{ min_total_apr_pct: -1 }, "min_total_apr_pct"],
+    ] as const) {
+      const result = await call("get_curve_pools", args);
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain(argument);
+    }
+    expect(requested).toEqual([]);
+  });
+
+  it("drops ended campaigns", async () => {
+    setSystemTime(new Date("2027-08-01T00:00:00Z"));
+    fetchSpy = curveApi();
+    const content = (await call("get_curve_pool", { pool: PYUSD_POOL })).structuredContent;
+    expect(content.merkl).toEqual({ apr_pct: 0, campaigns: [] });
+  });
+
+  for (const [label, merkl, code] of [
+    ["an HTTP failure", () => new Response("busy", { status: 503 }), "upstream_error"],
+    ["a timeout", () => {
+      throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+    }, "upstream_timeout"],
+    ["a non-list body", () => Response.json({ error: "nope" }), "invalid_upstream_response"],
+  ] as const) {
+    it(`keeps Curve's figures and flags Merkl as unavailable on ${label}`, async () => {
+      fetchSpy = curveApi({ merkl });
+      const pools = await call("get_curve_pools", { sort_by: "total_apr" });
+      expect(pools.isError).not.toBe(true);
+      expect(pools.structuredContent.merkl_source).toMatchObject({ status: "unavailable", error: { code, retryable: true } });
+      expect(pools.structuredContent.pools).toHaveLength(4);
+      for (const pool of pools.structuredContent.pools) expect(pool.merkl).toBeNull();
+      const pool = await call("get_curve_pool", { pool: PYUSD_POOL });
+      expect(pool.isError).not.toBe(true);
+      expect(pool.structuredContent.merkl).toBeNull();
+      expect(pool.structuredContent.total_apr_pct).toBeCloseTo(0.47 + 0.5780875206670896, 10);
+    });
+  }
+
+  it("drops a malformed campaign or opportunity without hiding the others", async () => {
+    const [root, child, other] = merklOpportunities as Json[];
+    fetchSpy = curveApi({
+      merkl: (page) => Response.json(page > 0 ? [] : [
+        { identifier: "nonsense" },
+        { ...root, campaigns: [...root.campaigns, { id: "1", rewardToken: { symbol: "X" } }] },
+        child,
+        other,
+      ]),
+    });
+    const content = (await call("get_curve_pool", { pool: PYUSD_POOL })).structuredContent;
+    expect(content.merkl.campaigns.map((campaign: Json) => campaign.merkl_campaign_id)).toEqual([ROOT, GAUGE_CHILD]);
+  });
+
+  it("reads Merkl's next page when a page is full", async () => {
+    const filler = Array.from({ length: 100 }, (_, index) => ({
+      ...(merklOpportunities as Json[])[2],
+      id: `filler-${index}`,
+    }));
+    fetchSpy = curveApi({ merkl: (page) => Response.json(page === 0 ? filler : page === 1 ? merklOpportunities : []) });
+    const content = (await call("get_curve_pool", { pool: PYUSD_POOL })).structuredContent;
+    expect(requested.filter((url) => url.startsWith(MERKL_OPPORTUNITIES))).toEqual([
+      `${MERKL_OPPORTUNITIES}0`,
+      `${MERKL_OPPORTUNITIES}1`,
+    ]);
+    expect(content.merkl.campaigns).toHaveLength(2);
+  });
+
+  it("does not ask Merkl for position reads", async () => {
+    fetchSpy = curveApi();
+    await call("get_curve_position", { pool: PYUSD_POOL, owner: OWNER });
+    expect(requested.some((url) => url.startsWith(MERKL_OPPORTUNITIES))).toBe(false);
   });
 });

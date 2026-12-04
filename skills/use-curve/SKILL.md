@@ -19,7 +19,9 @@ pool may have one **gauge** where the LP token is staked.
    returns the fixed contracts and rules without any request.
 2. **Find the pool.** Call `get_curve_pools` with a `token` (coin address) or
    `pool` filter and `supported_only: true`. Results come from Curve's public
-   API, sorted by TVL, and page with `offset` / `page.next_offset`.
+   API plus Merkl's live campaigns, sorted by TVL or, with
+   `sort_by: "total_apr"`, by `total_apr_pct`, and page with `offset` /
+   `page.next_offset`.
 3. **Confirm it.** Call `get_curve_pool`, run its
    `current_state_query.read_calls_reference` through `wallet_batch_eth_call`,
    and call `get_curve_pool` again with `results` set to the wallet result's
@@ -75,7 +77,8 @@ Say this plainly to the user, because it is what agents get wrong:
   (`crv_min` unboosted to `crv_max` at the full 2.5x veCRV boost) plus any
   extra gauge reward tokens.
 - **Merkl incentives** are a separate stream paid by a campaign through
-  Merkl, and Curve's API does not show them. Most Curve campaigns pay only LP
+  Merkl. Curve's API does not show them; the pool tools add them as
+  `merkl.campaigns`, each with `stake_in_gauge_required`. Most Curve campaigns pay only LP
   **staked in the gauge**: holding the LP token alone does not qualify. The
   PYUSD/crvUSD pool (`0x625E92624Bc2D88619ACCc1788365A69767f6200`, gauge
   `0xf69Fb60B79E463384b40dbFDFB633AB5a863C9A2`) is the example: its crvUSD
@@ -87,9 +90,8 @@ rewards are later claimed with the merkl tools.
 
 ## Merkl rewards
 
-Read `ekubo://skills/use-merkl`. Find campaigns with Merkl's
-`GET https://api.merkl.xyz/v4/opportunities?chainId=1` (filter by the pool
-address as `identifier`), read the user's rewards from
+Read `ekubo://skills/use-merkl`. `get_curve_pools` and `get_curve_pool` list
+each pool's live campaigns under `merkl.campaigns`; read the user's rewards from
 `https://api.merkl.xyz/v4/users/{address}/rewards/summary`, and claim with
 `prepare_merkl_claim`. `prepare_curve_rewards_claim` does **not** claim Merkl
 rewards, and `prepare_merkl_claim` does not claim CRV.
