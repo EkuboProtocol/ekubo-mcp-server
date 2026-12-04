@@ -9,6 +9,7 @@ import {
 import { z } from "zod";
 import { functionResultDecodePlan, readCallsBundle, type ReadCall } from "./abi-decode.js";
 import { ServiceError } from "./core.js";
+import { decodeWalletResults, requireChecks, walletResultsInput, type PoolCheck, type WalletResults } from "./curve-results.js";
 
 export const CURVE_CHAIN_ID = "1";
 export const CURVE_API_BASE_URL = "https://api.curve.finance/v1";
@@ -112,11 +113,17 @@ export const getCurvePoolsSchema = z.object({
   limit: z.number().int().min(1).max(50).default(20).describe("Page size, sorted by TVL"),
   offset: z.number().int().min(0).default(0).describe("Pass page.next_offset for the next page"),
 });
-export const getCurvePoolSchema = z.object({
+const curvePoolArgs = z.object({
   chain_id: chainInput,
   pool: addressInput.describe("Pool address from get_curve_pools"),
 });
-export const getCurvePositionSchema = getCurvePoolSchema.extend({
+export const getCurvePoolSchema = curvePoolArgs.extend({
+  results: walletResultsInput
+    .optional()
+    .describe("Omit first; then the wallet_batch_eth_call results array, unchanged and undecoded"),
+});
+// Position reads carry the owner's balances, so their results are never sent here.
+export const getCurvePositionSchema = curvePoolArgs.extend({
   owner: addressInput.describe("Wallet whose LP, gauge stake and rewards are read"),
   reward_tokens: z
     .array(addressInput)
@@ -498,8 +505,6 @@ function requireConsistent(entry: ApiPool, pool: Address) {
 export const CHECKS_RULE =
   "Every check must hold: equals is exact, one_of matches any listed value, and addresses compare case-insensitively. If one fails, the pool is not what Curve's API reports, so stop.";
 
-type PoolCheck = { call_id: string; equals: string | boolean | readonly string[] } | { call_id: string; one_of: readonly string[] };
-
 export function read(
   id: string,
   to: Address,
@@ -608,12 +613,16 @@ export async function getCurvePool(
   const input = getCurvePoolSchema.parse(raw);
   const { type, summary, coins, listing } = await supportedPool(input.pool, fetcher);
   const reads = poolReads(type, summary.pool, coins, summary.gauge);
-  return {
+  const base = {
     protocol: "curve",
     chain_id: CURVE_CHAIN_ID,
     source: apiSource(listing),
     ...summary,
     lp_decimals: LP_DECIMALS,
+  };
+  if (input.results !== undefined) return { ...base, onchain_state: confirmedPoolState(summary.pool, reads, input.results) };
+  return {
+    ...base,
     current_state_query: {
       read_calls: readCallsBundle({
         chainId: CURVE_CHAIN_ID,
@@ -621,16 +630,31 @@ export async function getCurvePool(
         calls: reads.calls,
       }),
       checks: reads.checks,
-      fields: {
-        factory_balances: "Current coin balances in base units, in coins order",
-        pool_fee: "Swap fee scaled by 1e10 (1000000 is 0.01%); dynamic on twocrypto-ng",
-        pool_a: "Amplification coefficient",
-        lp_total_supply: "LP token supply in base units (18 decimals)",
-        gauge_is_killed: "A killed gauge earns no CRV",
-      },
+      fields: POOL_STATE_FIELDS,
       instruction:
-        `Pass read_calls_reference unchanged as wallet_batch_eth_call's reference argument. ${CHECKS_RULE} The on-chain balances, fee and supply are authoritative; the API figures above are indexed and can lag.`,
+        `Pass read_calls_reference unchanged as wallet_batch_eth_call's reference argument, then call get_curve_pool again with results set to the wallet result's results array, unchanged: this server decodes it and runs every check, so do not decode it yourself. The on-chain balances, fee and supply are authoritative; the API figures above are indexed and can lag.`,
     },
+  };
+}
+
+const POOL_STATE_FIELDS = {
+  factory_balances: "Current coin balances in base units, in coins order",
+  pool_fee: "Swap fee scaled by 1e10 (1000000 is 0.01%); dynamic on twocrypto-ng",
+  pool_a: "Amplification coefficient",
+  lp_total_supply: "LP token supply in base units (18 decimals)",
+  gauge_is_killed: "A killed gauge earns no CRV",
+};
+
+/** Decodes the wallet's results for the pool bundle and refuses unless every check holds. */
+function confirmedPoolState(pool: Address, reads: ReturnType<typeof poolReads>, results: WalletResults) {
+  const decoded = decodeWalletResults(reads.calls, results);
+  requireChecks(pool, reads.checks, decoded);
+  return {
+    checks_passed: true,
+    checked: reads.checks.map((check) => check.call_id),
+    values: Object.fromEntries(decoded),
+    fields: POOL_STATE_FIELDS,
+    note: "Decoded from the wallet's results; uint256 values are decimal strings in base units. The on-chain values outrank the API figures above.",
   };
 }
 

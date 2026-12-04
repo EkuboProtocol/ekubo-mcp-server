@@ -3872,7 +3872,7 @@ const INSTRUCTION_SECTIONS: readonly InstructionSection[] = [
   },
   {
     protocols: ["curve"],
-    text: `Curve (Ethereum only): stable-ng and twocrypto-ng pools only; read ekubo://skills/use-curve. Require every read bundle check before trusting a pool or quote; on-chain values outrank Curve's API. Only gauge-staked LP earns CRV and most Merkl incentives; claim Merkl with prepare_merkl_claim, not prepare_curve_rewards_claim.`,
+    text: `Curve (Ethereum only): stable-ng and twocrypto-ng pools only; read ekubo://skills/use-curve. Return each read bundle's raw wallet results as results (the local-decoding exception); the server runs every check. Only gauge-staked LP earns CRV and most Merkl incentives; claim Merkl with prepare_merkl_claim, not prepare_curve_rewards_claim.`,
   },
 ];
 

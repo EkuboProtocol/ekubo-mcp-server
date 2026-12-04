@@ -175,7 +175,7 @@ describe("F2: no plan is issued without a matching on-chain confirmation", () =>
       spy = listing();
       const error = expectRefused(await call(name, args), "curve_pool_not_confirmed");
       expect(error.details).toMatchObject({ argument: "confirmation", mismatched: ["confirmation"] });
-      expect(error.message).toContain("quote_query.resume");
+      expect(error.message).toContain("results set to the wallet's results array");
     });
   }
 
@@ -298,7 +298,7 @@ describe("F5: twocrypto-ng versions are pinned", () => {
     spy = listing();
     const first = (await call("prepare_curve_gauge_stake", args)).structuredContent;
     expect(first.quote_query.checks).toContainEqual({ call_id: "pool_version", one_of: ["v2.0.0", "v2.1.0", "v2.1.0d", "v3.0.0"] });
-    expect(first.quote_query.resume.arguments.confirmation).toHaveProperty("pool_version");
+    expect(first.quote_query.resume.decoded_arguments.confirmation).toHaveProperty("pool_version");
     for (const version of ["v2.0.0", "v2.1.0", "v2.1.0d", "v3.0.0"]) {
       const result = await call("prepare_curve_gauge_stake", { ...args, confirmation: { ...TWOCRYPTO_CONFIRMED, pool_version: version } });
       expect(result.structuredContent.execution_plan_ready).toBe(true);
@@ -364,7 +364,7 @@ describe("F7: the claim describes the rewards the gauge itself lists", () => {
     const first = (await call("prepare_curve_rewards_claim", { pool: PYUSD_POOL, sender: SENDER })).structuredContent;
     const ids = (await artifact(first.quote_query.read_calls_reference)).calls.map((entry: Json) => entry.id);
     expect(ids).toEqual(expect.arrayContaining(["reward_count", "reward_token_0", "reward_token_7"]));
-    expect(first.quote_query.resume.arguments.confirmation).toHaveProperty("reward_tokens");
+    expect(first.quote_query.resume.decoded_arguments.confirmation).toHaveProperty("reward_tokens");
     // EVIL stands for a token the API omitted but the gauge pays.
     const result = (await call("prepare_curve_rewards_claim", {
       pool: PYUSD_POOL, sender: SENDER, confirmation: { ...PYUSD_CONFIRMED, reward_tokens: [YB, EVIL] },

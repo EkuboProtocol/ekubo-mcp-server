@@ -2,6 +2,7 @@ import { encodeFunctionData, parseAbi, zeroAddress, type Abi, type Address } fro
 import { z } from "zod";
 import { readCallsBundle, type ReadCall } from "./abi-decode.js";
 import { ServiceError } from "./core.js";
+import { catalogSummary } from "./mcp-catalog.js";
 import {
   CHECKS_RULE,
   CURVE_CHAIN_ID,
@@ -19,6 +20,15 @@ import {
   type CurvePoolType,
   type Fetcher,
 } from "./curve.js";
+import {
+  decodedString,
+  decodedStrings,
+  decodeWalletResults,
+  requireChecks,
+  walletResultsInput,
+  type DecodedResults,
+  type WalletResults,
+} from "./curve-results.js";
 import type { ExecutionPlanStepInput } from "./execution-plan.js";
 import { quoteJurisdiction, type AssetSide } from "./token-restrictions.js";
 import { erc20ApprovalTransaction, preparedTransaction, preparedUiAction } from "./ui-actions.js";
@@ -29,9 +39,11 @@ import { erc20ApprovalTransaction, preparedTransaction, preparedUiAction } from 
  * read bundle for the user's own wallet: the pinned factory's record of the
  * pool (coins, gauge, implementation or version) plus any quote
  * (calc_token_amount, calc_withdraw_one_coin or the pool balances). The second
- * call carries the wallet-decoded values back; the server refuses to build a
- * plan unless the factory record matches the pool it is about to target, then
- * applies slippage_bps itself so an agent never computes a minimum.
+ * call carries the wallet's raw results back (or, from older clients, values
+ * decoded by the agent); the server decodes them, refuses to build a plan
+ * unless every check holds and the factory record matches the pool it is
+ * about to target, then applies slippage_bps itself so an agent never decodes
+ * an ABI word or computes a minimum.
  */
 
 // Overloaded Vyper entry points are encoded with the explicit-receiver form.
@@ -90,13 +102,24 @@ const confirmationFields = {
   factory_implementation: addressInput.optional().describe("stable-ng"),
   pool_version: z.string().max(32).optional().describe("twocrypto-ng"),
 };
-const CONFIRMATION = "Omit first; then quote_query.resume's decoded factory values, unchanged";
-const confirmationInput = z.object(confirmationFields).optional().describe(CONFIRMATION);
-const claimConfirmationInput = z
-  .object({
+const CONFIRMATION = "Legacy alternative to results, from quote_query.resume.decoded_arguments";
+const resultsInput = walletResultsInput
+  .optional()
+  .describe("Omit first; then the wallet_batch_eth_call results array, unchanged and undecoded");
+// Legacy inputs are summarised in the catalog; the server still validates every field.
+const confirmationInput = catalogSummary(
+  z.object(confirmationFields),
+  "{factory_coins, factory_gauge, factory_implementation | pool_version}",
+)
+  .optional()
+  .describe(CONFIRMATION);
+const claimConfirmationInput = catalogSummary(
+  z.object({
     ...confirmationFields,
     reward_tokens: z.array(addressInput).max(MAX_GAUGE_REWARDS).optional().describe("reward_token_0..reward_count-1"),
-  })
+  }),
+  "{factory_coins, factory_gauge, factory_implementation | pool_version, reward_tokens}",
+)
   .optional()
   .describe(CONFIRMATION);
 type Confirmation = z.output<typeof claimConfirmationInput>;
@@ -115,7 +138,8 @@ export const prepareCurveDepositSchema = z.object({
     .boolean()
     .default(false)
     .describe("Also stake min_mint_amount of the new LP in the gauge; only staked LP earns CRV and gauge rewards"),
-  quoted_lp_amount: baseUnits.optional().describe("Omit first; then the wallet-decoded quoted_lp_amount, LP base units"),
+  results: resultsInput,
+  quoted_lp_amount: baseUnits.optional().describe("Legacy alternative to results: decoded quoted_lp_amount, LP base units"),
   confirmation: confirmationInput,
 });
 
@@ -124,6 +148,7 @@ export const prepareCurveGaugeSchema = z.object({
   pool: poolInput,
   sender: senderInput,
   amount: positiveBaseUnits.describe("LP amount, base units (18 decimals)"),
+  results: resultsInput,
   confirmation: confirmationInput,
 });
 
@@ -133,6 +158,7 @@ export const prepareCurveRewardsClaimSchema = z.object({
   sender: senderInput,
   crv: z.boolean().default(true).describe("Mint gauge CRV through the Minter"),
   extra_rewards: z.boolean().default(true).describe("Claim the gauge's extra reward tokens"),
+  results: resultsInput,
   confirmation: claimConfirmationInput,
 });
 
@@ -144,14 +170,15 @@ export const prepareCurveWithdrawSchema = z.object({
   coin: addressInput.optional().describe("Withdraw only this coin; omit for every coin in proportion"),
   slippage_bps: slippageInput,
   unstake_first: z.boolean().default(false).describe("Unstake lp_amount from the gauge first"),
-  quoted_coin_amount: baseUnits.optional().describe("With coin: the wallet-decoded quoted_coin_amount, coin base units"),
+  results: resultsInput,
+  quoted_coin_amount: baseUnits.optional().describe("Legacy, with coin: decoded quoted_coin_amount, base units"),
   quoted_balances: z
     .array(baseUnits)
     .min(2)
     .max(8)
     .optional()
-    .describe("Without coin: the wallet-decoded quoted_balance_<i> values in coin order, coin base units"),
-  quoted_lp_total_supply: baseUnits.optional().describe("Without coin: the wallet-decoded lp_total_supply, LP base units"),
+    .describe("Legacy, without coin: decoded quoted_balance_<i> in coin order"),
+  quoted_lp_total_supply: baseUnits.optional().describe("Legacy, without coin: decoded lp_total_supply"),
   confirmation: confirmationInput,
 });
 
@@ -216,7 +243,7 @@ function requireConfirmed(ctx: PoolContext, confirmation: Confirmation) {
   if (confirmation === undefined) {
     throw notConfirmed(
       ctx,
-      "confirmation is missing. Call first without it (and without quoted values), run quote_query.read_calls_reference through wallet_batch_eth_call, and pass the decoded values quote_query.resume names.",
+      "confirmation is missing. Call first without results or quoted values, run quote_query.read_calls_reference through wallet_batch_eth_call, and call again with results set to the wallet's results array.",
       ["confirmation"],
     );
   }
@@ -229,6 +256,44 @@ function requireConfirmed(ctx: PoolContext, confirmation: Confirmation) {
     );
   }
   requireTestedVersion(ctx, confirmation.pool_version);
+}
+
+/** Refuses results mixed with the legacy decoded values, before any upstream call. */
+function rejectMixedResume(input: { results?: WalletResults }, legacy: Record<string, unknown>) {
+  if (input.results === undefined) return;
+  const mixed = Object.keys(legacy).filter((key) => legacy[key] !== undefined);
+  if (mixed.length === 0) return;
+  throw new ServiceError(
+    "invalid_input",
+    `results replaces ${mixed.join(", ")}; pass either results (preferred) or the decoded values, not both.`,
+    { argument: "results", retryable: false },
+  );
+}
+
+/**
+ * Decodes the wallet's results for the quote bundle this tool issued (the
+ * pool identity reads plus `quoteCalls`) and refuses unless every check holds.
+ */
+function confirmedResults(ctx: PoolContext, results: WalletResults, quoteCalls: readonly ReadCall[]): DecodedResults {
+  const identity = identityReads(ctx);
+  const decoded = decodeWalletResults([...identity.calls, ...quoteCalls], results);
+  requireChecks(ctx.pool, identity.checks, decoded);
+  return decoded;
+}
+
+function confirmationFrom(ctx: PoolContext, decoded: DecodedResults): NonNullable<Confirmation> {
+  return {
+    factory_coins: decodedStrings(decoded, "factory_coins") as Address[],
+    factory_gauge: decodedString(decoded, "factory_gauge") as Address,
+    ...(ctx.type === "stable_ng"
+      ? { factory_implementation: decodedString(decoded, "factory_implementation") as Address }
+      : { pool_version: decodedString(decoded, "pool_version") }),
+  };
+}
+
+function confirmationOf(ctx: PoolContext, input: { results?: WalletResults; confirmation?: Confirmation }): Confirmation {
+  if (input.results === undefined) return input.confirmation;
+  return confirmationFrom(ctx, confirmedResults(ctx, input.results, []));
 }
 
 function poolAbi(type: CurvePoolType): Abi {
@@ -363,12 +428,14 @@ function quotePhase(
       resume: {
         tool,
         preserve_original_arguments: true,
-        arguments: { ...resume, confirmation: confirmationResume(ctx, rewards) },
-        instruction: `${CHECKS_RULE} Copy each decoded value unchanged (uint256 as a decimal string). This tool applies slippage_bps itself and refuses the plan unless confirmation matches the pool.`,
+        arguments: { results: "<the wallet_batch_eth_call result's results array, unchanged>" },
+        instruction:
+          "Pass the wallet's results array as a value, without decoding it: this tool decodes every call, runs every check and applies slippage_bps itself. A failed check returns curve_check_failed with each call_id, expected and actual: stop, the pool is not what Curve's API reports.",
+        decoded_arguments: { ...resume, confirmation: confirmationResume(ctx, rewards) },
       },
     },
     wallet_handoff: {
-      instruction: `Pass quote_query.read_calls_reference unchanged as wallet_batch_eth_call's reference argument, then call ${tool} again with the same arguments plus the resume arguments. Do not compute minimums or build calldata yourself.`,
+      instruction: `Pass quote_query.read_calls_reference unchanged as wallet_batch_eth_call's reference argument, then call ${tool} again with the same arguments plus results: the wallet result's results array. Do not decode results, compute minimums or build calldata yourself.`,
     },
   };
 }
@@ -484,18 +551,34 @@ function depositPlan(input: DepositInput, ctx: PoolContext, amounts: bigint[], g
   return { ...plan, jurisdiction: curveJurisdiction(depositedCoins(ctx, amounts), "sell") };
 }
 
+function depositQuoteReads(ctx: PoolContext, amounts: bigint[]): ReadCall[] {
+  return [poolRead(ctx, "quoted_lp_amount", "calc_token_amount", [amounts, true])];
+}
+
+/** The legacy decoded arguments, filled from the wallet's results. */
+function depositFromResults(input: DepositInput, ctx: PoolContext, amounts: bigint[]): DepositInput {
+  const decoded = confirmedResults(ctx, input.results!, depositQuoteReads(ctx, amounts));
+  return {
+    ...input,
+    quoted_lp_amount: decodedString(decoded, "quoted_lp_amount"),
+    confirmation: confirmationFrom(ctx, decoded),
+  };
+}
+
 export async function prepareCurveDeposit(raw: z.input<typeof prepareCurveDepositSchema>, fetcher: Fetcher = fetch) {
   const input = prepareCurveDepositSchema.parse(raw);
+  rejectMixedResume(input, { quoted_lp_amount: input.quoted_lp_amount, confirmation: input.confirmation });
   const ctx = await poolContext(input.pool, fetcher);
   const amounts = depositAmounts(input, ctx);
   const gauge = input.stake ? requireGauge(ctx, "stake") : null;
+  if (input.results !== undefined) return depositPlan(depositFromResults(input, ctx, amounts), ctx, amounts, gauge);
   if (input.quoted_lp_amount !== undefined) return depositPlan(input, ctx, amounts, gauge);
   return {
     ...quotePhase(
       "prepare_curve_deposit",
       depositRequest(input, ctx),
       ctx,
-      [poolRead(ctx, "quoted_lp_amount", "calc_token_amount", [amounts, true])],
+      depositQuoteReads(ctx, amounts),
       { quoted_lp_amount: decodedOf("quoted_lp_amount") },
     ),
     jurisdiction: curveJurisdiction(depositedCoins(ctx, amounts), "sell"),
@@ -509,13 +592,15 @@ type GaugeInput = z.output<typeof prepareCurveGaugeSchema>;
 
 async function gaugeAction(raw: z.input<typeof prepareCurveGaugeSchema>, fetcher: Fetcher, stake: boolean) {
   const input: GaugeInput = prepareCurveGaugeSchema.parse(raw);
+  rejectMixedResume(input, { confirmation: input.confirmation });
   const ctx = await poolContext(input.pool, fetcher);
   const gauge = requireGauge(ctx, stake ? "a gauge stake" : "a gauge unstake");
   const tool = stake ? "prepare_curve_gauge_stake" : "prepare_curve_gauge_unstake";
   const request = { chain_id: CURVE_CHAIN_ID, pool: ctx.pool, sender: input.sender, amount: input.amount };
   const jurisdiction = curveJurisdiction([ctx.pool], stake ? "sell" : "buy");
-  if (input.confirmation === undefined) return { ...quotePhase(tool, request, ctx, [], {}), jurisdiction };
-  requireConfirmed(ctx, input.confirmation);
+  const confirmation = confirmationOf(ctx, input);
+  if (confirmation === undefined) return { ...quotePhase(tool, request, ctx, [], {}), jurisdiction };
+  requireConfirmed(ctx, confirmation);
   const amount = BigInt(input.amount);
   const identity = identityReads(ctx);
   const plan = preparedUiAction({
@@ -618,8 +703,28 @@ function claimReads(input: ClaimInput, ctx: PoolContext, gauge: Address, rewards
   return [...identityReads(ctx).calls, ...crv, ...extra];
 }
 
+/** reward_token_0 .. reward_token_(reward_count-1), decoded from the wallet's results. */
+function rewardTokensFrom(ctx: PoolContext, decoded: DecodedResults): Address[] {
+  const count = decodedString(decoded, "reward_count");
+  if (BigInt(count) > BigInt(MAX_GAUGE_REWARDS)) {
+    throw new ServiceError(
+      "curve_check_failed",
+      `On-chain check failed for ${ctx.pool}: reward_count expected at most ${MAX_GAUGE_REWARDS}, got ${count}. This is not a LiquidityGaugeV6. Nothing was prepared; stop and do not act on this pool.`,
+      { pool: ctx.pool, argument: "results", failed_checks: [{ call_id: "reward_count", expected: { at_most: String(MAX_GAUGE_REWARDS) }, actual: count }], retryable: false },
+    );
+  }
+  return Array.from({ length: Number(count) }, (_, index) => decodedString(decoded, `reward_token_${index}`) as Address);
+}
+
+function claimFromResults(input: ClaimInput, ctx: PoolContext, reads: readonly ReadCall[]): ClaimInput {
+  const decoded = confirmedResults(ctx, input.results!, reads);
+  const rewards = input.extra_rewards ? { reward_tokens: rewardTokensFrom(ctx, decoded) } : {};
+  return { ...input, confirmation: { ...confirmationFrom(ctx, decoded), ...rewards } };
+}
+
 function parseClaim(raw: z.input<typeof prepareCurveRewardsClaimSchema>): ClaimInput {
   const input = prepareCurveRewardsClaimSchema.parse(raw);
+  rejectMixedResume(input, { confirmation: input.confirmation });
   if (!input.crv && !input.extra_rewards) {
     throw new ServiceError("invalid_input", "crv and extra_rewards are both false, so there is nothing to claim. Set at least one to true.", {
       retryable: false,
@@ -632,14 +737,15 @@ export async function prepareCurveRewardsClaim(
   raw: z.input<typeof prepareCurveRewardsClaimSchema>,
   fetcher: Fetcher = fetch,
 ) {
-  const input = parseClaim(raw);
-  const ctx = await poolContext(input.pool, fetcher);
+  const parsed = parseClaim(raw);
+  const ctx = await poolContext(parsed.pool, fetcher);
   const gauge = requireGauge(ctx, "a reward claim");
-  const request = { chain_id: CURVE_CHAIN_ID, pool: ctx.pool, sender: input.sender, crv: input.crv, extra_rewards: input.extra_rewards };
+  const request = { chain_id: CURVE_CHAIN_ID, pool: ctx.pool, sender: parsed.sender, crv: parsed.crv, extra_rewards: parsed.extra_rewards };
+  const reads = parsed.extra_rewards ? rewardListReads(gauge) : [];
+  const input = parsed.results === undefined ? parsed : claimFromResults(parsed, ctx, reads);
   if (input.confirmation === undefined) {
     // The received tokens are known only from the gauge's own list, so the
     // jurisdiction block arrives with the plan.
-    const reads = input.extra_rewards ? rewardListReads(gauge) : [];
     return quotePhase("prepare_curve_rewards_claim", request, ctx, reads, {}, input.extra_rewards);
   }
   requireConfirmed(ctx, input.confirmation);
@@ -697,6 +803,7 @@ function withdrawRequest(input: WithdrawInput, ctx: PoolContext) {
   // confirmation is compared, not echoed: it must equal the pool brief anyway.
   const request: Partial<WithdrawInput> = { ...input, chain_id: CURVE_CHAIN_ID, pool: ctx.pool };
   delete request.confirmation;
+  delete request.results;
   return request;
 }
 
@@ -802,12 +909,28 @@ function withdrawQuoteReady(input: WithdrawInput, index: number | null): boolean
   return input.quoted_balances !== undefined && input.quoted_lp_total_supply !== undefined;
 }
 
+/** The legacy decoded arguments, filled from the wallet's results. */
+function withdrawFromResults(input: WithdrawInput, ctx: PoolContext, index: number | null): WithdrawInput {
+  const decoded = confirmedResults(ctx, input.results!, withdrawQuoteReads(input, ctx, index));
+  const quote =
+    index === null
+      ? {
+          quoted_balances: ctx.coins.map((_, i) => decodedString(decoded, `quoted_balance_${i}`)),
+          quoted_lp_total_supply: decodedString(decoded, "lp_total_supply"),
+        }
+      : { quoted_coin_amount: decodedString(decoded, "quoted_coin_amount") };
+  return { ...input, ...quote, confirmation: confirmationFrom(ctx, decoded) };
+}
+
 export async function prepareCurveWithdraw(raw: z.input<typeof prepareCurveWithdrawSchema>, fetcher: Fetcher = fetch) {
   const input = prepareCurveWithdrawSchema.parse(raw);
+  const { quoted_coin_amount, quoted_balances, quoted_lp_total_supply, confirmation } = input;
+  rejectMixedResume(input, { quoted_coin_amount, quoted_balances, quoted_lp_total_supply, confirmation });
   const ctx = await poolContext(input.pool, fetcher);
   const index = coinIndex(input, ctx);
   rejectMismatchedQuote(input, index);
   const gauge = input.unstake_first ? requireGauge(ctx, "unstake_first") : null;
+  if (input.results !== undefined) return withdrawPlan(withdrawFromResults(input, ctx, index), ctx, index, gauge);
   if (withdrawQuoteReady(input, index)) return withdrawPlan(input, ctx, index, gauge);
   const received = index === null ? ctx.coins : [ctx.coins[index]!];
   return {
