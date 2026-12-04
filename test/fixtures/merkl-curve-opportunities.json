@@ -1,0 +1,259 @@
+[
+  {
+    "id": "15756149298305157490",
+    "chainId": 1,
+    "type": "ERC20LOGPROCESSOR",
+    "identifier": "0x625E92624Bc2D88619ACCc1788365A69767f6200",
+    "name": "Provide liquidity to Curve PYUSD-crvUSD",
+    "status": "LIVE",
+    "action": "POOL",
+    "tvl": 42736719.862087086,
+    "apr": 106.29641970557526,
+    "dailyRewards": 124459.186610959,
+    "howToSteps": [
+      "Go to Curve and add liquidity to the PYUSD-crvUSD pool.",
+      "Stake your LP token into the Curve gauge to activate reward accrual. Holding the LP token alone does not qualify.",
+      "Check each campaign's rules: in-range or out-of-range requirements, hooks, and eligible price ranges vary per campaign."
+    ],
+    "liveCampaigns": 1,
+    "rewardsRecord": {
+      "total": 124459.186610959,
+      "timestamp": "1796342400",
+      "breakdowns": [
+        {
+          "campaignId": "5432355724925006027",
+          "onChainCampaignId": "0xcadd8fc1759030eedf9fd3d21df2b566d9d0de1c1aa573197761716ac56d92bb",
+          "amount": "125185093780839910604800",
+          "value": 124459.186610959,
+          "distributionType": "YIELD_BASIS_PID",
+          "token": {
+            "address": "0x5D29949F8e64fA2f9cB2B1Fa190244b9413bc3Ea",
+            "symbol": "crvUSD",
+            "decimals": 18
+          }
+        }
+      ]
+    },
+    "campaigns": [
+      {
+        "id": "5432355724925006027",
+        "campaignId": "0xcadd8fc1759030eedf9fd3d21df2b566d9d0de1c1aa573197761716ac56d92bb",
+        "type": "ERC20LOGPROCESSOR",
+        "opportunityId": "15756149298305157490",
+        "startTimestamp": 1784923079,
+        "endTimestamp": 1816459079,
+        "dailyRewards": 124459.186610959,
+        "apr": 106.29641970557526,
+        "distributionType": "YIELD_BASIS_PID",
+        "hidden": false,
+        "isPrivate": false,
+        "rewardToken": {
+          "address": "0x5D29949F8e64fA2f9cB2B1Fa190244b9413bc3Ea",
+          "symbol": "crvUSD",
+          "decimals": 18,
+          "price": 0.9942013290244305
+        },
+        "params": {
+          "targetToken": "0x625E92624Bc2D88619ACCc1788365A69767f6200",
+          "symbolTargetToken": "PYcrvUSD"
+        }
+      }
+    ]
+  },
+  {
+    "id": "14602706373113016666",
+    "chainId": 1,
+    "type": "ERC20LOGPROCESSOR",
+    "identifier": "0xf69Fb60B79E463384b40dbFDFB633AB5a863C9A2",
+    "name": "Stake into the Curve PYcrvUSD gauge",
+    "status": "LIVE",
+    "action": "POOL",
+    "tvl": 39680442.28961208,
+    "apr": 105.12517964834234,
+    "dailyRewards": 114285.30477318222,
+    "howToSteps": [
+      "Go to Curve and deposit PYcrvUSD-gauge / PYcrvUSD.",
+      "Rewards accrue proportionally to your share of qualifying liquidity.",
+      "Check each campaign's rules: in-range or out-of-range requirements, hooks, and eligible price ranges vary per campaign."
+    ],
+    "liveCampaigns": 1,
+    "rewardsRecord": {
+      "total": 114285.30477318222,
+      "timestamp": "1796342400",
+      "breakdowns": [
+        {
+          "campaignId": "18023558534703152440",
+          "onChainCampaignId": "9729871394550277589",
+          "amount": "114951872861934071054336",
+          "value": 114285.30477318222,
+          "distributionType": "DUTCH_AUCTION",
+          "token": {
+            "address": "0x5D29949F8e64fA2f9cB2B1Fa190244b9413bc3Ea",
+            "symbol": "crvUSD",
+            "decimals": 18
+          }
+        }
+      ]
+    },
+    "campaigns": [
+      {
+        "id": "18023558534703152440",
+        "campaignId": "9729871394550277589",
+        "type": "ERC20LOGPROCESSOR",
+        "opportunityId": "14602706373113016666",
+        "startTimestamp": 1784923079,
+        "endTimestamp": 1816459079,
+        "dailyRewards": 114285.30477318222,
+        "apr": 105.12517964834234,
+        "distributionType": "DUTCH_AUCTION",
+        "parentCampaignId": "5432355724925006027",
+        "rootCampaignId": "5432355724925006027",
+        "hidden": false,
+        "isPrivate": false,
+        "rewardToken": {
+          "address": "0x5D29949F8e64fA2f9cB2B1Fa190244b9413bc3Ea",
+          "symbol": "crvUSD",
+          "decimals": 18,
+          "price": 0.9942013290244305
+        },
+        "params": {
+          "targetToken": "0xf69Fb60B79E463384b40dbFDFB633AB5a863C9A2",
+          "symbolTargetToken": "PYcrvUSD-gauge"
+        }
+      }
+    ]
+  },
+  {
+    "id": "10769103507295962244",
+    "chainId": 1,
+    "type": "ERC20LOGPROCESSOR",
+    "identifier": "0x21a4d8582fC64d7712A60ca82Ade57f33EBD3ed4",
+    "name": "Provide liquidity to Curve bdUSD-MUSD",
+    "status": "LIVE",
+    "action": "POOL",
+    "tvl": 149336.45657977992,
+    "apr": 18.26170582979836,
+    "dailyRewards": 74.71612163628484,
+    "howToSteps": [
+      "Go to Curve and add liquidity to the bdUSD-MUSD pool.",
+      "Stake your LP token into the Curve gauge to activate reward accrual. Holding the LP token alone does not qualify.",
+      "Check each campaign's rules: in-range or out-of-range requirements, hooks, and eligible price ranges vary per campaign."
+    ],
+    "liveCampaigns": 3,
+    "rewardsRecord": {
+      "total": 74.71612163628484,
+      "timestamp": "1796342400",
+      "breakdowns": [
+        {
+          "campaignId": "6545579449437977064",
+          "onChainCampaignId": "11389503312209270021",
+          "amount": "2624572487904120012800",
+          "value": 2624.57248790412,
+          "distributionType": "DUTCH_AUCTION",
+          "token": {
+            "address": "0x9390fbE563Da9805dDc8aAdeeb451c74F8D392da",
+            "symbol": "ipor-fusion-points-s2",
+            "decimals": 18
+          }
+        },
+        {
+          "campaignId": "9686174814800499054",
+          "onChainCampaignId": "0x8d275909fe3c274ef9241a098a7ec46ffafc570367d0bf4d1c992ebf265db0b2",
+          "amount": "17944270266101561032704",
+          "value": 33.3659954378787,
+          "distributionType": "DUTCH_AUCTION",
+          "token": {
+            "address": "0x089A6af90041c3ac734cbdeFa84832Aa7fBF67C8",
+            "symbol": "veMEZO",
+            "decimals": 18
+          }
+        },
+        {
+          "campaignId": "12167284826906014363",
+          "onChainCampaignId": "0xd109ba3aa29c937d42839cd0ec22ef1a9c84b7cff60d111c8233ee7467e4ae7d",
+          "amount": "22238144862876002680832",
+          "value": 41.35012619840614,
+          "distributionType": "DUTCH_AUCTION",
+          "token": {
+            "address": "0x089A6af90041c3ac734cbdeFa84832Aa7fBF67C8",
+            "symbol": "veMEZO",
+            "decimals": 18
+          }
+        }
+      ]
+    },
+    "campaigns": [
+      {
+        "id": "6545579449437977064",
+        "campaignId": "11389503312209270021",
+        "type": "ERC20LOGPROCESSOR",
+        "opportunityId": "10769103507295962244",
+        "startTimestamp": 1796032800,
+        "endTimestamp": 1801389600,
+        "dailyRewards": 2624.57248790412,
+        "apr": 0,
+        "distributionType": "DUTCH_AUCTION",
+        "parentCampaignId": "8132146375455749315",
+        "rootCampaignId": "8132146375455749315",
+        "hidden": false,
+        "isPrivate": false,
+        "rewardToken": {
+          "address": "0x9390fbE563Da9805dDc8aAdeeb451c74F8D392da",
+          "symbol": "ipor-fusion-points-s2",
+          "decimals": 18,
+          "price": null
+        },
+        "params": {
+          "targetToken": "0x21a4d8582fC64d7712A60ca82Ade57f33EBD3ed4",
+          "symbolTargetToken": "bdUSDMUSD"
+        }
+      },
+      {
+        "id": "12167284826906014363",
+        "campaignId": "0xd109ba3aa29c937d42839cd0ec22ef1a9c84b7cff60d111c8233ee7467e4ae7d",
+        "type": "ERC20LOGPROCESSOR",
+        "opportunityId": "10769103507295962244",
+        "startTimestamp": 1796378400,
+        "endTimestamp": 1796983200,
+        "dailyRewards": 41.35012619840614,
+        "apr": 10.106571702640624,
+        "distributionType": "DUTCH_AUCTION",
+        "hidden": false,
+        "isPrivate": false,
+        "rewardToken": {
+          "address": "0x089A6af90041c3ac734cbdeFa84832Aa7fBF67C8",
+          "symbol": "veMEZO",
+          "decimals": 18,
+          "price": 0.0018594233670739038
+        },
+        "params": {
+          "targetToken": "0x21a4d8582fC64d7712A60ca82Ade57f33EBD3ed4",
+          "symbolTargetToken": "bdUSDMUSD"
+        }
+      },
+      {
+        "id": "9686174814800499054",
+        "campaignId": "0x8d275909fe3c274ef9241a098a7ec46ffafc570367d0bf4d1c992ebf265db0b2",
+        "type": "ERC20LOGPROCESSOR",
+        "opportunityId": "10769103507295962244",
+        "startTimestamp": 1796148000,
+        "endTimestamp": 1796925600,
+        "dailyRewards": 33.3659954378787,
+        "apr": 8.155134127157735,
+        "distributionType": "DUTCH_AUCTION",
+        "hidden": false,
+        "isPrivate": false,
+        "rewardToken": {
+          "address": "0x089A6af90041c3ac734cbdeFa84832Aa7fBF67C8",
+          "symbol": "veMEZO",
+          "decimals": 18,
+          "price": 0.0018594233670739038
+        },
+        "params": {
+          "targetToken": "0x21a4d8582fC64d7712A60ca82Ade57f33EBD3ed4",
+          "symbolTargetToken": "bdUSDMUSD"
+        }
+      }
+    ]
+  }
+]

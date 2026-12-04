@@ -52,14 +52,14 @@ export const curveTools = [
   tool(
     "get_curve_pools",
     "Find Curve pools",
-    "Search Ethereum Curve pools from Curve's public API (pools above $10k TVL), sorted by TVL: coins with balances in base units, LP token, gauge, TVL, and base, CRV and reward APYs in percent. Filter by coin or pool address; page with offset and page.next_offset. supported marks the stable-ng and twocrypto-ng pools the other Curve tools accept.",
+    "Search Ethereum Curve pools from Curve's public API (pools above $10k TVL): coins with balances in base units, LP token, gauge, TVL, base, CRV and reward APYs in percent, live Merkl campaigns (merkl: reward token, apr_pct, daily rewards, end, stake_in_gauge_required) and total_apr_pct. Sort by tvl or total_apr; filter by coin, pool address or min_total_apr_pct; page with offset and page.next_offset. supported marks the stable-ng and twocrypto-ng pools the other Curve tools accept.",
     getCurvePoolsSchema,
     (input) => getCurvePools(input),
   ),
   tool(
     "get_curve_pool",
     "Read one Curve pool, confirmed on chain",
-    "Return one stable-ng or twocrypto-ng Ethereum pool from Curve's API (coins, LP token, gauge, APYs) plus current_state_query.read_calls_reference: run it with wallet_batch_eth_call, then call again with results (the wallet's results array, undecoded) to have the server confirm the factory, implementation, coins and gauge on chain and return decoded live balances, fee, A and LP supply. Any other pool type is refused with unsupported_curve_pool_type.",
+    "Return one stable-ng or twocrypto-ng Ethereum pool from Curve's API (coins, LP token, gauge, APYs), its live Merkl campaigns and total_apr_pct, plus current_state_query.read_calls_reference: run it with wallet_batch_eth_call, then call again with results (the wallet's results array, undecoded) to have the server confirm the factory, implementation, coins and gauge on chain and return decoded live balances, fee, A and LP supply. Any other pool type is refused with unsupported_curve_pool_type.",
     getCurvePoolSchema,
     (input) => getCurvePool(input),
   ),

@@ -118,7 +118,7 @@ export function getMerklDeployment(input: { chainId?: string } = {}) {
       method:
         "Query https://api.merkl.xyz/v4/users/{address}/rewards/summary directly for amount, claimed, pending, and proofs. The public API needs no key and allows 10 requests per second.",
       handoff:
-        "Pass each token's exact amount and proofs to prepare_merkl_claim unchanged; this server never fetches, relays, or caches any Merkl response.",
+        "Pass each token's exact amount and proofs to prepare_merkl_claim unchanged; claim preparation never fetches, relays, or caches any Merkl response.",
     },
     deployment: {
       distributor: MERKL_DISTRIBUTOR,

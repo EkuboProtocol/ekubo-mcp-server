@@ -46,14 +46,28 @@ Prefer it over addresses copied from the SDK.
   `prepare_curve_deposit` `amounts` and the withdraw minimums use.
 - `apy_pct` values are percentages. `base_daily` / `base_weekly` are trading
   fees; `crv_min` / `crv_max` are gauge CRV at no boost and full boost;
-  `rewards` are extra gauge tokens. Merkl campaigns are not included.
+  `rewards` are extra gauge tokens. Merkl campaigns are reported separately
+  under `merkl`.
+- `merkl.campaigns` are Merkl's live campaigns on the pool, its LP token or
+  its gauge: `reward_token`, `apr_pct`, `daily_rewards_usd`, `daily_rewards`
+  (reward-token base units per day), `ends_at`, and
+  `stake_in_gauge_required`. A campaign on the LP token can fund a child
+  campaign on the gauge; both are listed, but only the one with
+  `counted_in_apr: true` adds to `merkl.apr_pct`, so rewards are not counted
+  twice. `merkl` is `null` when `merkl_source.status` is `unavailable`.
+- `total_apr_pct` adds fee (weekly), unboosted CRV, gauge reward APYs and
+  Merkl APR. It mixes APY and APR, so use it to rank pools, not to quote a
+  return. `get_curve_pools` takes `sort_by: "total_apr"` and
+  `min_total_apr_pct`.
 - `fee()` on chain is scaled by 1e10: `1000000` is 0.01%.
 - LP amounts are 18-decimal base units; `lp_balance / lp_total_supply` is the
   owner's share of the pool's balances.
 
 ## Merkl incentives on Curve pools
 
-Curve's API does not list Merkl campaigns. Query Merkl directly:
+Curve's API does not list Merkl campaigns; `get_curve_pools` and
+`get_curve_pool` add them from Merkl's API (`mainProtocolId=curve`). To check
+one directly:
 
 - `GET https://api.merkl.xyz/v4/opportunities?chainId=1&identifier=<pool>`
   for campaigns on the pool, and again with the gauge address, since some
