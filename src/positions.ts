@@ -26,7 +26,9 @@ export async function getPosition(
   },
   fetcher: Fetcher = fetch,
 ) {
-  const owned = await getOwnedIndexedPosition(env, input, fetcher);
+  const owned = await getOwnedIndexedPosition(env, input, fetcher, {
+    allowRetiredStonxLp: true,
+  });
   const { owner, chainId, positionsAddress, tokenId, indexedPosition } = owned;
   const base = normalizedBase(env.EKUBO_API_URL);
 
@@ -147,17 +149,21 @@ export async function getOwnedIndexedPosition(
     tokenId: string;
   },
   fetcher: Fetcher = fetch,
+  // Leftover Ve33 LP positions stay readable and withdrawable after the STONX
+  // retirement; every other position action keeps rejecting them.
+  options: { allowRetiredStonxLp?: boolean } = {},
 ) {
   const owner = normalizeAddress(input.owner);
   const chainId = canonicalChainId(input.chainId);
   const positionsAddress = normalizeAddress(input.positionsAddress);
-  if (isStonxLpManager(chainId, positionsAddress)) {
+  const allowRetiredStonxLp = options.allowRetiredStonxLp === true;
+  if (!allowRetiredStonxLp && isStonxLpManager(chainId, positionsAddress)) {
     throw unsupportedStonxLp("positions_address");
   }
   const tokenId = unsigned(input.tokenId, "token_id");
   const indexedPosition = await findIndexedPosition(
     normalizedBase(env.EKUBO_API_URL),
-    { owner, chainId, positionsAddress, tokenId },
+    { owner, chainId, positionsAddress, tokenId, allowRetiredStonxLp },
     fetcher,
   );
   return { owner, chainId, positionsAddress, tokenId, indexedPosition };
@@ -170,6 +176,7 @@ async function findIndexedPosition(
     chainId: string;
     positionsAddress: Address;
     tokenId: bigint;
+    allowRetiredStonxLp: boolean;
   },
   fetcher: Fetcher,
 ): Promise<IndexedPosition> {
@@ -200,10 +207,7 @@ async function findIndexedPosition(
         BigInt(position.id) === input.tokenId,
     );
     if (found !== undefined) {
-      if (isStonxLpExtension(input.chainId, found.pool_key.extension)) {
-        throw unsupportedStonxLp("positions_address and token_id");
-      }
-      return found;
+      return assertPositionActionAllowed(found, input);
     }
 
     const upstreamTotalPages = response.pagination.totalPages;
@@ -237,6 +241,19 @@ function metadataSalt(metadata: Record<string, unknown>) {
     }
   }
   return undefined;
+}
+
+function assertPositionActionAllowed(
+  position: IndexedPosition,
+  input: { chainId: string; allowRetiredStonxLp: boolean },
+) {
+  if (
+    !input.allowRetiredStonxLp &&
+    isStonxLpExtension(input.chainId, position.pool_key.extension)
+  ) {
+    throw unsupportedStonxLp("positions_address and token_id");
+  }
+  return position;
 }
 
 function isIndexedPosition(value: unknown): value is IndexedPosition {

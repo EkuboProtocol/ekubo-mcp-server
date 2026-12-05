@@ -65,6 +65,14 @@ export function isStonxIndexedPosition(position: unknown) {
   );
 }
 
+// A Ve33 manager position in a Ve33 pool; any other mix is not withdrawable.
+function isCanonicalStonxLpPosition(position: IndexedPosition) {
+  return (
+    isStonxLpManager(position.chain_id, position.positions_address) &&
+    isStonxLpExtension(position.chain_id, position.pool_key.extension)
+  );
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -72,9 +80,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export function unsupportedStonxLp(argument: string) {
   return new ServiceError(
     "unsupported_stonx_lp",
-    `${argument} identifies a STONX Ve33 liquidity position or pool, which Ekubo MCP does not support. Choose a non-Ve33 pool or position.`,
+    `${argument} identifies a STONX Ve33 liquidity position or pool. STONX is retired: Ekubo MCP only reads and withdraws existing Ve33 positions (get_position, get_positions_by_owner, prepare_lp_position_withdraw). Choose a non-Ve33 pool or position for anything else.`,
   );
 }
+
+export const RETIRED_STONX_LP_NOTE =
+  "STONX is retired. This Ve33 LP position is withdraw-only: prepare_lp_position_withdraw returns its principal tokens and does not claim STONX LP rewards. Deposits, fee or reward claims, and transfers are not prepared for it.";
 
 const TWAMM_V2_ADDRESS = getAddress(
   "0xd4279c050da1f5c5b2830558c7a08e57e12b54ec",
@@ -153,6 +164,22 @@ const POSITIONS_V2_STATE_ABI = [
   },
 ] as const satisfies Abi;
 
+// Ve33Positions has no swap fees; principal-only reads avoid STONX reward
+// accounting, which no longer has any effect.
+const VE33_POSITIONS_STATE_ABI = [
+  {
+    type: "function",
+    name: "getPositionLiquidity",
+    inputs: POSITIONS_V3_STATE_ABI[0].inputs,
+    outputs: [
+      { name: "liquidity", type: "uint128", internalType: "uint128" },
+      { name: "principal0", type: "uint128", internalType: "uint128" },
+      { name: "principal1", type: "uint128", internalType: "uint128" },
+    ],
+    stateMutability: "view",
+  },
+] as const satisfies Abi;
+
 const POOL_REFRESH_ABI = [
   {
     type: "function",
@@ -191,7 +218,7 @@ export interface IndexedPosition {
   [key: string]: unknown;
 }
 
-type ManagerVersion = "positions_v2" | "positions_v3";
+type ManagerVersion = "positions_v2" | "positions_v3" | "ve33_positions_v3";
 
 interface InnerCall {
   purpose: string;
@@ -207,7 +234,8 @@ export function buildPositionStateReadPlan(
   position: IndexedPosition,
   expectedOwner?: string,
 ) {
-  if (isStonxIndexedPosition(position)) {
+  const retiredStonxLp = isStonxIndexedPosition(position);
+  if (retiredStonxLp && !isCanonicalStonxLpPosition(position)) {
     return {
       available: false as const,
       reason: "unsupported_stonx_lp",
@@ -230,7 +258,7 @@ export function buildPositionStateReadPlan(
     };
   }
   const positionsAddress = normalizeAddress(position.positions_address);
-  const managerVersion = positionManagerVersion(positionsAddress);
+  const managerVersion = positionManagerVersion(positionsAddress, retiredStonxLp);
   if (managerVersion === undefined) {
     return {
       available: false as const,
@@ -304,6 +332,9 @@ export function buildPositionStateReadPlan(
     block_parameter: "pending",
     positions_address: positionsAddress,
     manager_version: managerVersion,
+    ...(retiredStonxLp
+      ? { retired_stonx_lp: { withdraw_only: true, note: RETIRED_STONX_LP_NOTE } }
+      : {}),
     token_id: tokenId.toString(),
     expected_owner: normalizedExpectedOwner,
     pool_key: poolKey,
@@ -409,6 +440,25 @@ function positionStateCalls(input: {
       }),
       stateMutability: "view",
       resultFields: POSITIONS_V2_STATE_ABI[0].outputs,
+    });
+  } else if (input.managerVersion === "ve33_positions_v3") {
+    calls.push({
+      purpose: "position_state",
+      target: input.positionsAddress,
+      abi: VE33_POSITIONS_STATE_ABI,
+      functionName: "getPositionLiquidity",
+      callData: encodeFunctionData({
+        abi: VE33_POSITIONS_STATE_ABI,
+        functionName: "getPositionLiquidity",
+        args: [
+          input.tokenId,
+          input.poolKey,
+          input.bounds.lower,
+          input.bounds.upper,
+        ],
+      }),
+      stateMutability: "view",
+      resultFields: VE33_POSITIONS_STATE_ABI[0].outputs,
     });
   } else {
     calls.push({
@@ -576,7 +626,11 @@ function encodeV2PoolConfig(
   }
 }
 
-function positionManagerVersion(address: Address): ManagerVersion | undefined {
+function positionManagerVersion(
+  address: Address,
+  retiredStonxLp: boolean,
+): ManagerVersion | undefined {
+  if (retiredStonxLp) return "ve33_positions_v3";
   if (address === POSITIONS_V2_ADDRESS) return "positions_v2";
   if (isPositionsV3Address(address)) return "positions_v3";
   return undefined;

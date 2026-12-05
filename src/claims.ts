@@ -197,10 +197,12 @@ export function prepareRewardsClaim(input: {
       item.claim.account,
       `claims[${index}].claim.account`,
     );
-    if (owner !== sender || account !== sender) {
+    // key.owner is the drop's funder (for example the Ekubo DAO), not the
+    // claimant; only the Merkle leaf's account receives the tokens.
+    if (account !== sender) {
       throw new ServiceError(
-        "claim_owner_mismatch",
-        `claims[${index}] owner and account must equal sender`,
+        "claim_account_mismatch",
+        `claims[${index}].claim.account must equal sender`,
       );
     }
     if (!/^0x[0-9a-fA-F]{64}$/.test(item.key.root)) {
@@ -434,7 +436,7 @@ function normalizeIndexedRewardClaim(
       key,
       claim: prepareInput.claim,
       proof,
-      requested_owner_matches_key: key.owner === requestedOwner,
+      requested_owner_matches_account: account === requestedOwner,
       prepare_input: prepareInput,
     };
   } catch (error) {

@@ -70,7 +70,7 @@ describe("getRewardsClaimsByOwner", () => {
     expect(claim.key.token).toBe(PADDED_TOKEN);
     expect(claim.drop_address).toBe("0xBe4C4C4e35DED081831A1f04e24E84dEFbA75fEC");
     expect(claim.claim.account).toBe(requester);
-    expect(claim.requested_owner_matches_key).toBe(false);
+    expect(claim.requested_owner_matches_account).toBe(true);
     expect(claim.prepare_input.key.owner).toBe(PADDED_OWNER);
     expect(claim.prepare_input.key.token).toBe(PADDED_TOKEN);
   });
@@ -116,5 +116,46 @@ describe("prepareRewardsClaim", () => {
     expect(key.owner).toBe(PADDED_OWNER);
     expect(key.token).toBe(PADDED_TOKEN);
     expect(claim.account).toBe(PADDED_OWNER);
+  });
+
+  it("claims a DAO-funded drop whose key owner differs from the claimant on Robinhood Chain", () => {
+    const incentives = "0xC52D2656cb8C634263E6A15469588beB9C3Bb738";
+    const prepared = prepareRewardsClaim({
+      chainId: "4663",
+      sender: requester,
+      claims: [
+        {
+          dropAddress: incentives,
+          key: { owner: PADDED_OWNER, token: PADDED_TOKEN, root },
+          claim: { index: "7", account: requester, amount: "1000" },
+          proof,
+        },
+      ],
+    });
+
+    const [transaction] = planTransactions(prepared);
+    expect(transaction.to).toBe(incentives);
+    expect(transaction.chain_id).toBe("4663");
+    const [key, claim] = decodeFunctionData({ abi: CLAIM_ABI, data: transaction.data }).args;
+    expect(key.owner).toBe(PADDED_OWNER);
+    expect(claim.account).toBe(requester);
+    expect(claim.amount).toBe(1000n);
+  });
+
+  it("rejects a claim whose account is not the sender", () => {
+    expect(() =>
+      prepareRewardsClaim({
+        chainId: "4663",
+        sender: requester,
+        claims: [
+          {
+            dropAddress: "0xC52D2656cb8C634263E6A15469588beB9C3Bb738",
+            key: { owner: requester, token: PADDED_TOKEN, root },
+            claim: { index: "7", account: PADDED_OWNER, amount: "1000" },
+            proof,
+          },
+        ],
+      }),
+    ).toThrow(/claim\.account must equal sender/);
   });
 });

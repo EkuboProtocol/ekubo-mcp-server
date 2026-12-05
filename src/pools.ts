@@ -28,7 +28,6 @@ import { type Env, getTokens, ServiceError, TOKEN_MULTIPLIER_NOTE } from "./core
 import {
   buildPositionStateReadPlan,
   hasStonxLpDeployment,
-  isStonxIndexedPosition,
   isStonxLpExtension,
   unsupportedStonxLp,
   type IndexedPosition,
@@ -179,9 +178,9 @@ export async function getPositionsByOwner(
       "Position ownership response must contain data and pagination",
     );
   }
-  const positions = normalizeChainIdFields(response.data).filter(
-    (position) => !isStonxIndexedPosition(position),
-  );
+  // Leftover STONX Ve33 LP positions stay listed so owners can withdraw them;
+  // their current_state carries retired_stonx_lp.withdraw_only.
+  const positions = normalizeChainIdFields(response.data);
   const readablePositions = positions.filter(isIndexedPosition);
   const tokenIdentifiers = uniqueTokenIdentifiers(
     readablePositions.flatMap(positionTokenIdentifiers),
@@ -260,7 +259,7 @@ export async function getPositionsByOwner(
       "Indexed liquidity and pool_state are discovery snapshots. For fresh pending state, pass each current_state_reads entry's read_calls_reference unchanged as wallet_batch_eth_call's reference argument, as a variable from this result in the same code block (const ref = result.current_state_reads[0].read_calls_reference; reference: ref), never retyping url, bytes or integrity. Each position's current_state.state_call_id is the join key to results[].id in the wallet's response; require every inner call to succeed, retain raw return data, and compare the decoded owner with expected_owner before using pending principal or fees.",
     pagination: response.pagination,
     pagination_note:
-      "Positions are filtered after upstream paging. STONX Ve33 LP positions are omitted; a page can be short or empty even when later upstream pages exist.",
+      "Upstream paging is passed through unchanged. Retired STONX Ve33 LP positions are listed as withdraw-only (current_state.retired_stonx_lp); use prepare_lp_position_withdraw for them and no other position action.",
     cache: {
       mcp_result_storage: "wallet_read_bundles_only",
       upstream_cache_control: "no-cache",

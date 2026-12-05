@@ -564,7 +564,7 @@ describe("EVM interface action preparation", () => {
 
     expect(result.claims[0]).toMatchObject({
       chain_id: "1",
-      requested_owner_matches_key: true,
+      requested_owner_matches_account: true,
     });
     expect(result.onchain_validation.validation_reads).toHaveLength(1);
     const validationBundle = result.onchain_validation.validation_reads[0];

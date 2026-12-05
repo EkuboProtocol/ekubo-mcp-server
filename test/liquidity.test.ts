@@ -1,3 +1,4 @@
+import { decodeFunctionData } from "viem";
 import { fakeArtifactStore } from "./fake-r2.js";
 import { describe, expect, it, mock } from "bun:test";
 import {
@@ -15,6 +16,7 @@ import {
   prepareLpPositionEarningsClaim,
   prepareLpPositionWithdraw,
   preparePoolInitialization,
+  VE33_POSITIONS_WITHDRAW_ABI,
 } from "../src/liquidity.js";
 import { derivePoolId } from "../src/pools.js";
 
@@ -410,20 +412,54 @@ describe("LP position preparation", () => {
     expect(result.wallet_handoff.calldata_complete).toContain("reference argument");
   });
 
-  it("rejects direct STONX Ve33 claim and withdrawal inputs without upstream requests", async () => {
+  it("rejects direct STONX Ve33 earnings claims without upstream requests", async () => {
     const fetcher = mock(() => { throw new Error("unexpected upstream request"); });
     const input = { chainId: "0x1237", sender, positionsAddress: BigInt(ve33Positions).toString(), tokenId: "43" };
     await expect(prepareLpPositionEarningsClaim(env, input, fetcher as unknown as typeof fetch))
       .rejects.toMatchObject({ code: "unsupported_stonx_lp", message: expect.stringContaining("positions_address") });
-    await expect(prepareLpPositionWithdraw(env, {
-      chainId: "4663",
-      sender,
-      withdrawals: [
-        { positionsAddress: positionsV3, tokenId: "42", liquidity: "1" },
-        { positionsAddress: ve33Positions, tokenId: "43", liquidity: "1" },
-      ],
-    }, fetcher as unknown as typeof fetch)).rejects.toMatchObject({ code: "unsupported_stonx_lp" });
     expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("withdraws a leftover STONX Ve33 position's principal without claiming STONX rewards", async () => {
+    const result = await prepareLpPositionWithdraw(
+      env,
+      {
+        chainId: "4663",
+        sender,
+        withdrawals: [
+          { positionsAddress: ve33Positions, tokenId: "43", liquidity: "1000" },
+        ],
+      },
+      ownedPositionFetcher({ positionsAddress: ve33Positions, extension: ve33, tokenId: "43" }),
+    );
+
+    const [withdrawal] = result.withdrawals;
+    expect(withdrawal.withdrawal).toMatchObject({
+      implementation_function: "withdraw",
+      full_withdrawal_by_indexed_snapshot: true,
+      collects_fees: false,
+      claims_ve33_rewards: false,
+      retired_stonx_lp: expect.stringContaining("withdraw-only"),
+    });
+    expect(withdrawal.position.manager_version).toBe("ve33_positions_v3");
+    const [transaction] = planTransactions(result);
+    expect(transaction.to).toBe(ve33Positions);
+    const decoded = decodeFunctionData({ abi: VE33_POSITIONS_WITHDRAW_ABI, data: transaction.data });
+    expect(decoded.functionName).toBe("withdraw");
+    expect(decoded.args).toHaveLength(6);
+    expect(decoded.args[0]).toBe(43n);
+    expect(decoded.args[1].config.slice(0, 42).toLowerCase()).toBe(ve33.toLowerCase());
+    expect(decoded.args[4]).toBe(1000n);
+    expect(decoded.args[5]).toBe(sender);
+    const query = withdrawal.onchain_validation.current_state_query;
+    expect(query.available).toBe(true);
+    if (query.available) {
+      expect(query.retired_stonx_lp?.withdraw_only).toBe(true);
+      expect(query.inner_calls.map((call: { function: string }) => call.function)).toEqual([
+        "getPositionLiquidity",
+        "ownerOf",
+      ]);
+    }
   });
 
   it("uses the explicit zero-liquidity fee path for legacy v2", async () => {

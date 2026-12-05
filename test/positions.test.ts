@@ -4,7 +4,7 @@ import type { Env } from "../src/core.js";
 import {
   buildPositionStateReadPlan,
 } from "../src/position-state.js";
-import { getPosition } from "../src/positions.js";
+import { getOwnedIndexedPosition, getPosition } from "../src/positions.js";
 
 const env = {
   ARTIFACT_STORE: fakeArtifactStore(),
@@ -62,12 +62,45 @@ describe("position interface parity", () => {
     }
   });
 
-  it("rejects direct STONX Ve33 manager lookup before fetching indexed positions", async () => {
+  it("builds a principal-only withdraw-only read for a canonical STONX Ve33 position", () => {
+    const plan = buildPositionStateReadPlan({
+      ...indexedPosition,
+      positions_address: ve33Positions,
+      pool_key: { ...indexedPosition.pool_key, extension: BigInt(ve33).toString() },
+    });
+    expect(plan).toMatchObject({
+      available: true,
+      manager_version: "ve33_positions_v3",
+      retired_stonx_lp: { withdraw_only: true },
+    });
+    if (plan.available) {
+      expect(plan.inner_calls.map((call) => call.function)).toEqual(["getPositionLiquidity", "ownerOf"]);
+    }
+  });
+
+  it("looks up a leftover STONX Ve33 position for reads but not for other position actions", async () => {
     const fetcher = mock(() => { throw new Error("unexpected upstream request"); });
-    await expect(getPosition(env, {
+    await expect(getOwnedIndexedPosition(env, {
       owner, chainId: "46630", positionsAddress: ve33Positions, tokenId,
     }, fetcher as unknown as typeof fetch)).rejects.toMatchObject({ code: "unsupported_stonx_lp" });
     expect(fetcher).not.toHaveBeenCalled();
+
+    const ve33Position = {
+      ...indexedPosition,
+      positions_address: ve33Positions,
+      pool_key: { ...indexedPosition.pool_key, extension: ve33 },
+    };
+    const lookup = (async () => Response.json({ data: [ve33Position], pagination: { totalPages: 1 } })) as unknown as typeof fetch;
+    const owned = await getOwnedIndexedPosition(env, {
+      owner, chainId: "4663", positionsAddress: ve33Positions, tokenId,
+    }, lookup, { allowRetiredStonxLp: true });
+    expect(owned.indexedPosition.positions_address).toBe(ve33Positions);
+    await expect(getOwnedIndexedPosition(env, {
+      owner, chainId: "4663", positionsAddress: positionsAddress, tokenId,
+    }, (async () => Response.json({
+      data: [{ ...ve33Position, positions_address: positionsAddress }],
+      pagination: { totalPages: 1 },
+    })) as unknown as typeof fetch)).rejects.toMatchObject({ code: "unsupported_stonx_lp" });
   });
 
   it("selects the canonical standard v2 and v3 result ABIs", () => {
