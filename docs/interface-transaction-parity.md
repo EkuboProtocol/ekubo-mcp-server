@@ -35,7 +35,9 @@ list, but must not construct calls or decide what transactions belong in it.
 | `EvmRevenueBuybacks.tsx`                                                      | Collect ended orders, withdraw protocol fees, and roll tokens  | `prepare_revenue_buybacks`                                     |
 
 STONX staking, voting, and voter-fee workflows are not exposed by MCP. The LP
-rows exclude the canonical Ve33 position manager.
+rows exclude the canonical Ve33 position manager except for withdrawal:
+`prepare_lp_position_withdraw` prepares `Ve33Positions.withdraw` (principal
+only, no STONX reward claim) for leftover positions.
 
 `useApprovalStatus.ts` is a shared transaction helper rather than a separate
 business action. Every preparer that spends an ERC-20 includes its exact

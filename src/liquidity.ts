@@ -36,7 +36,7 @@ import { decodePoolConfig, derivePoolId, getPool } from "./pools.js";
 import {
   buildPositionStateReadPlan,
   isStonxLpExtension,
-  isStonxLpManager,
+  RETIRED_STONX_LP_NOTE,
   unsupportedStonxLp,
   positionStateQuery,
   positionTokenIdentifiers,
@@ -241,6 +241,33 @@ export const POSITIONS_V3_WITHDRAW_ABI = [
       { name: "withFees", type: "bool", internalType: "bool" },
     ],
     outputs: POSITIONS_V3_COLLECT_FEES_ABI[0].outputs,
+    stateMutability: "payable",
+  },
+] as const satisfies Abi;
+
+// Ve33Positions.withdraw(id, poolKey, tickLower, tickUpper, liquidity,
+// recipient): principal only, without claiming retired STONX LP rewards.
+export const VE33_POSITIONS_WITHDRAW_ABI = [
+  {
+    type: "function",
+    name: "withdraw",
+    inputs: [
+      { name: "id", type: "uint256", internalType: "uint256" },
+      {
+        name: "poolKey",
+        type: "tuple",
+        internalType: "struct PoolKey",
+        components: POOL_KEY_COMPONENTS,
+      },
+      { name: "tickLower", type: "int32", internalType: "int32" },
+      { name: "tickUpper", type: "int32", internalType: "int32" },
+      { name: "liquidity", type: "uint128", internalType: "uint128" },
+      { name: "recipient", type: "address", internalType: "address" },
+    ],
+    outputs: [
+      { name: "amount0", type: "uint128", internalType: "uint128" },
+      { name: "amount1", type: "uint128", internalType: "uint128" },
+    ],
     stateMutability: "payable",
   },
 ] as const satisfies Abi;
@@ -986,9 +1013,6 @@ export async function prepareLpPositionWithdraw(
   const positionIds = new Set<string>();
   for (const withdrawal of input.withdrawals) {
     const positionsAddress = normalizeAddress(withdrawal.positionsAddress);
-    if (isStonxLpManager(input.chainId, positionsAddress)) {
-      throw unsupportedStonxLp("withdrawals[].positions_address");
-    }
     const id = `${positionsAddress}:${unsigned(withdrawal.tokenId, "token_id")}`;
     if (positionIds.has(id)) {
       throw new ServiceError(
@@ -1099,6 +1123,7 @@ async function prepareSingleLpPositionWithdraw(
       tokenId: input.tokenId,
     },
     fetcher,
+    { allowRetiredStonxLp: true },
   );
   const currentStateQuery = buildPositionStateReadPlan(
     owned.indexedPosition,
@@ -1125,6 +1150,19 @@ async function prepareSingleLpPositionWithdraw(
       functionName: "withdraw",
       args: [tokenId, poolKey, bounds, liquidity, recipient, true],
     });
+  } else if (managerVersion === "ve33_positions_v3") {
+    transactionData = encodeFunctionData({
+      abi: VE33_POSITIONS_WITHDRAW_ABI,
+      functionName: "withdraw",
+      args: [
+        tokenId,
+        poolKey,
+        bounds.lower,
+        bounds.upper,
+        liquidity,
+        recipient,
+      ],
+    });
   } else {
     transactionData = encodeFunctionData({
       abi: POSITIONS_V3_WITHDRAW_ABI,
@@ -1140,6 +1178,7 @@ async function prepareSingleLpPositionWithdraw(
       ],
     });
   }
+  const retiredStonxLp = managerVersion === "ve33_positions_v3";
 
   const transaction: PreparedTransaction = {
     chain_id: owned.chainId,
@@ -1190,15 +1229,18 @@ async function prepareSingleLpPositionWithdraw(
           : ((liquidity * 10_000n) / indexedLiquidity).toString(),
       full_withdrawal_by_indexed_snapshot:
         indexedLiquidity === null ? null : liquidity === indexedLiquidity,
-      collects_fees: true,
+      collects_fees: !retiredStonxLp,
       claims_ve33_rewards: false,
+      ...(retiredStonxLp ? { retired_stonx_lp: RETIRED_STONX_LP_NOTE } : {}),
       burns_or_transfers_nft: false,
       note: "The indexed liquidity comparison is informational. The pending current-state query and exact wallet simulation are authoritative.",
     },
     output_protection: {
       contract_minimum_amounts_supported: false,
       principal_estimate:
-        "After decoding the pending current-state query, multiply principal0 and principal1 by requested_liquidity / decoded current liquidity. Standard fees0/fees1 are collected in full by this withdrawal.",
+        retiredStonxLp
+          ? "After decoding the pending current-state query, multiply principal0 and principal1 by requested_liquidity / decoded current liquidity. Ve33 pools charge no swap fees, and STONX LP rewards are not claimed."
+          : "After decoding the pending current-state query, multiply principal0 and principal1 by requested_liquidity / decoded current liquidity. Standard fees0/fees1 are collected in full by this withdrawal.",
       requirement:
         "Because the manager withdrawal methods have no minimum-token-output arguments, pass the pending estimate to the wallet and simulate the exact transaction immediately before wallet authorization and submission.",
     },

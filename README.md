@@ -11,9 +11,11 @@ state and liquidity data. It prepares interface-equivalent TokenDataFetcher
 reads across each chain's canonical token list for wallet balances and selected
 contract allowances. It also ranks boosted-fee and active-incentive
 liquidity opportunities. STONX staking, voting, voter-fee actions, allocation
-reads, and projected emissions are not exposed by this MCP server. LP
-workflows do not support positions managed by the canonical Ve33 LP manager.
-This does not remove general token discovery or swap routing for STONX.
+reads, and projected emissions are not exposed by this MCP server. Leftover
+positions in the canonical Ve33 LP manager are withdraw-only: they are listed
+and readable, and `prepare_lp_position_withdraw` returns their principal
+without claiming STONX LP rewards; no other LP action accepts them. This does
+not remove general token discovery or swap routing for STONX.
 It additionally exposes fixed, locally maintained Aave V3, Morpho Vault V2,
 Sky Savings, Lido, Merkl, and Aerodrome deployments with signer-neutral action
 plans, prepares proof-verified Merkl reward claims for campaigns on any

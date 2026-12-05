@@ -1,3 +1,4 @@
+import { toFunctionSelector } from "viem";
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import worker from "../src/index.js";
 import { derivePoolId } from "../src/pools.js";
@@ -238,7 +239,7 @@ describe("STONX retirement at the Worker boundary", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("retains ordinary indexed position reads without building a read for a retired position", async () => {
+  it("lists ordinary and leftover Ve33 positions, building reads only for valid managers", async () => {
     const standard = {
       id: "0x2a",
       chain_id: "0x1237",
@@ -265,6 +266,7 @@ describe("STONX retirement at the Worker boundary", () => {
           standard,
           { ...standard, id: "0x2b", positions_address: lpManager.toLowerCase() },
           { ...standard, id: "0x2c", pool_key: { ...standard.pool_key, extension } },
+          { ...standard, id: "0x2d", positions_address: lpManager.toLowerCase(), pool_key: { ...standard.pool_key, extension } },
         ],
       });
     });
@@ -275,12 +277,21 @@ describe("STONX retirement at the Worker boundary", () => {
     expect(body.result.isError).not.toBe(true);
     const data = body.result.structuredContent;
     expect(data.pagination).toEqual(pagination);
-    expect(data.positions.map((position: { id: string }) => position.id)).toEqual(["0x2a"]);
+    expect(data.positions.map((position: { id: string }) => position.id)).toEqual(["0x2a", "0x2b", "0x2c", "0x2d"]);
+    for (const index of [1, 2]) {
+      expect(data.positions[index].current_state).toMatchObject({ available: false, reason: "unsupported_stonx_lp" });
+    }
+    expect(data.positions[3].current_state).toMatchObject({
+      available: true,
+      manager_version: "ve33_positions_v3",
+      retired_stonx_lp: { withdraw_only: true },
+    });
     const reference = data.current_state_reads[0].read_calls_reference;
     const artifact = await worker.fetch(new Request(reference.url), env, context);
     expect(artifact.status).toBe(200);
     expect((await artifact.json() as { calls: { id: string }[] }).calls.map((call) => call.id)).toEqual([
       data.positions[0].current_state.state_call_id,
+      data.positions[3].current_state.state_call_id,
     ]);
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
@@ -309,15 +320,13 @@ describe("STONX retirement at the Worker boundary", () => {
     expect(store.entries.size).toBe(stored);
   });
 
-  it("rejects explicit canonical LP manager calls before lookup or artifact creation", async () => {
+  it("rejects canonical LP manager claims and transfers before lookup or artifact creation", async () => {
     const fetchMock = forbidUpstream();
     const stored = store.entries.size;
     const position = { positions_address: lpManager, token_id: "42" };
     const calls = [
-      ["get_position", { owner, ...position }],
       ["prepare_lp_position_earnings_claim", { sender: owner, ...position }],
       ["prepare_lp_position_transfer", { sender: owner, recipient, ...position }],
-      ["prepare_lp_position_withdraw", { sender: owner, withdrawals: [{ ...position, liquidity: "1" }] }],
     ] as const;
     for (const chain_id of ["4663", "46630"]) {
       for (const [name, args] of calls) {
@@ -329,5 +338,43 @@ describe("STONX retirement at the Worker boundary", () => {
     }
     expect(fetchMock).not.toHaveBeenCalled();
     expect(store.entries.size).toBe(stored);
+  });
+
+  it("prepares a principal-only withdrawal of a leftover Ve33 LP position", async () => {
+    const leftover = {
+      id: "0x2a",
+      chain_id: "0x1237",
+      positions_address: lpManager.toLowerCase(),
+      owner,
+      pool_key: {
+        token0: "0x0000000000000000000000000000000000000000",
+        token1: recipient,
+        fee: "0x0",
+        tick_spacing: "0x400",
+        extension,
+        stableswap_params: null,
+      },
+      bounds: { lower: -1024, upper: 1024 },
+      liquidity: "5",
+    };
+    mockUpstream((url) => url.startsWith("https://api.test/tokens/batch?")
+      ? Response.json([])
+      : Response.json({ data: [leftover], pagination: { totalPages: 1 } }));
+    const body = await rpc("/mcp?protocols=ekubo+ekubo-advanced", "tools/call", {
+      name: "prepare_lp_position_withdraw",
+      arguments: { chain_id: "4663", sender: owner, withdrawals: [{ positions_address: lpManager, token_id: "42", liquidity: "5" }] },
+    });
+    expect(body.result.isError).not.toBe(true);
+    const plan = body.result.structuredContent;
+    expect(plan.execution_plan_reference).toBeDefined();
+    const artifact = await worker.fetch(new Request(plan.execution_plan_reference.url), env, context);
+    expect(artifact.status).toBe(200);
+    const stored = await artifact.json() as { ordered_steps: { transaction: { to: string; data: string } }[] };
+    expect(stored.ordered_steps).toHaveLength(1);
+    expect(stored.ordered_steps[0].transaction.to.toLowerCase()).toBe(lpManager.toLowerCase());
+    // Ve33Positions.withdraw(uint256,(address,address,bytes32),int32,int32,uint128,address)
+    expect(stored.ordered_steps[0].transaction.data.slice(0, 10)).toBe(
+      toFunctionSelector("withdraw(uint256,(address,address,bytes32),int32,int32,uint128,address)"),
+    );
   });
 });

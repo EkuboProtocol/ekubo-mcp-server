@@ -649,18 +649,33 @@ describe("pool and position reads", () => {
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
-  it("hides STONX positions while retaining upstream owner page navigation", async () => {
+  it("lists leftover STONX Ve33 positions as withdraw-only and keeps upstream page navigation", async () => {
+    const position = {
+      id: "1",
+      chain_id: "0x1237",
+      positions_address: BigInt("0xdA38ac72CE7220c4dd7719d114ef94eDadb8f068").toString(),
+      pool_key: {
+        token0: "0x0", token1, fee: "0x0", tick_spacing: "0x400",
+        extension: stonxExtension, stableswap_params: null,
+      },
+      bounds: { lower: 6_531_072, upper: 6_563_840 },
+      liquidity: "1000",
+    };
     const result = await getPositionsByOwner(env, {
       owner: token1, page: 1, pageSize: 2,
-    }, (async () => Response.json({
-      data: [
-        { id: "1", chain_id: "0x1237", positions_address: BigInt("0xdA38ac72CE7220c4dd7719d114ef94eDadb8f068").toString() },
-        { id: "2", chain_id: 46630, pool_key: { extension: stonxExtension } },
-      ],
-      pagination: { page: 1, pageSize: 2, totalPages: 2, totalItems: 3 },
-    })) as unknown as typeof fetch);
-    expect(result.positions).toEqual([]);
-    expect(result.tokens).toEqual([]);
+    }, (async (input: RequestInfo | URL) => String(input).includes("/tokens/batch")
+      ? Response.json([])
+      : Response.json({
+          data: [position],
+          pagination: { page: 1, pageSize: 2, totalPages: 2, totalItems: 3 },
+        })) as unknown as typeof fetch);
+    expect(result.positions).toHaveLength(1);
+    expect(result.positions[0].current_state).toMatchObject({
+      available: true,
+      manager_version: "ve33_positions_v3",
+      retired_stonx_lp: { withdraw_only: true },
+    });
+    expect(result.current_state_reads).toHaveLength(1);
     expect(result.pagination.totalPages).toBe(2);
   });
 });

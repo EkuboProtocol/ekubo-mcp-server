@@ -1693,7 +1693,7 @@ export const publicToolCatalog = [
     name: "prepare_lp_position_withdraw",
     title: "Prepare one or more LP position withdrawals",
     description:
-      "Prepare partial or full withdrawals from one or more owned positions in one plan, collecting fees and keeping the NFTs. Read each position's current_state_query first and request no more liquidity than it decodes; require every inner call to succeed and owner to equal expected_owner. Hand the wallet every principal and earnings estimate and recipient.",
+      "Prepare partial or full withdrawals from one or more owned positions in one plan, collecting fees and keeping the NFTs. Read each position's current_state_query first and request no more liquidity than it decodes; require every inner call to succeed and owner to equal expected_owner. Hand the wallet every principal and earnings estimate and recipient. Also withdraws leftover retired STONX Ve33 LP positions (principal only, no STONX rewards).",
     inputSchema: z.toJSONSchema(prepareLpPositionWithdrawSchema),
   },
   {
