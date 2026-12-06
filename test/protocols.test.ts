@@ -170,6 +170,17 @@ describe("Per-protocol MCP endpoints", () => {
     expect((await listedTools("/mcp")).some((name) => name.startsWith("prepare_safe_"))).toBe(false);
   });
 
+  it("names the server the same in its card and its initialize response", async () => {
+    const initialized = (await serverInfo(ALL_PROTOCOLS_MCP_PATH)).serverInfo;
+    for (const path of ["/.well-known/mcp.json", "/.well-known/mcp/server-card.json"]) {
+      const card = (await (
+        await worker.fetch(new Request(`https://mcp.ekubo.org${path}`), env, context)
+      ).json()) as { serverInfo: { name: string; title: string } };
+      expect(card.serverInfo.name).toBe(initialized.name);
+      expect(card.serverInfo.title).toBe(initialized.title as string);
+    }
+  });
+
   it("identifies each single-protocol server distinctly", async () => {
     expect((await serverInfo("/mcp")).serverInfo.name).toBe("ekubo");
     for (const protocol of PROTOCOLS) {

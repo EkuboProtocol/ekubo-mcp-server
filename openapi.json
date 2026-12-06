@@ -3,7 +3,7 @@
   "info": {
     "title": "Ekubo Protocol MCP Gateway",
     "version": "0.50.0",
-    "description": "Discovery contract for the public, unauthenticated, non-custodial Ekubo MCP server. It exposes interface-equivalent Ekubo tools plus fixed local Aave, Morpho, Sky, and Lido catalogs with signer-neutral transaction preparation. Agents query official public APIs and the user's wallet/RPC directly; Uniswap tools additionally fetch indexed pool discovery and chart data from the official interface GraphQL API. Reusable protocol skills describe those direct workflows. MCP clients discover typed tool schemas through tools/list; GET /tools provides the same revisioned catalog to ordinary HTTP clients.",
+    "description": "Discovery contract for the public, unauthenticated, non-custodial Ekubo MCP server. It exposes interface-equivalent Ekubo tools plus signer-neutral transaction preparation for Aave V3, Aerodrome, Curve, Lido, Merkl, Morpho, Sky and Uniswap, and MoonPay and Coinbase buy and sell links; Safe is served from a separate endpoint. Agents query official public APIs and the user's wallet/RPC directly; Uniswap tools additionally fetch indexed pool discovery and chart data from the official interface GraphQL API. Reusable protocol skills describe those direct workflows. MCP clients discover typed tool schemas through tools/list; GET /tools provides the same revisioned catalog to ordinary HTTP clients.",
     "contact": {
       "url": "https://ekubo.org",
       "email": "eng@ekubo.org"
