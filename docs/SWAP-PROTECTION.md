@@ -20,7 +20,7 @@ plan. Machine amount fields remain exact decimal strings.
 | --- | --- | --- |
 | Ekubo | Locally encoded signed integer router threshold; legacy whole bps | `minimum = amount_out - max_output_loss`, exact bigint subtraction, including one base unit. |
 | 0x | `slippageBps` integer; also `slippagePpm` integer, 1 ppm = 0.01 bps | A fresh zero-bps baseline establishes output; floor `budget * 1000000 / baseline_output` to whole ppm and request new provider calldata. Verify the final `minBuyAmount` permits a positive loss no larger than the budget. Return only that final quote/plan. Explicit zero uses the checked baseline. |
-| Across | Decimal fraction `slippage` (bps / 10000), split across swap legs | Unsupported by this adapter; no upstream call for absolute-budget requests. |
+| Across | Whole-bps `slippageBps` on `POST /v1/quotes` (its USD-loss `maxFee` also bounds fees, so it is not used as slippage) | Unsupported by this adapter; no upstream call for absolute-budget requests. |
 | LayerZero | Numeric percentage `options.feeTolerance.amount` (bps / 100), fee variance rather than an absolute output amount | Unsupported by this adapter; no upstream call for absolute-budget requests. |
 | LI.FI | Numeric decimal fraction `slippage` (bps / 10000), returns `estimate.toAmountMin` | Unsupported by this adapter; no upstream call for absolute-budget requests. |
 
@@ -80,7 +80,7 @@ Preparation, simulation, authorization, submission and confirmation stay distinc
 - [0x AllowanceHolder quote API](https://docs.0x.org/api-reference/evm-ap-is/swap/allowanceholder-getquote.md), accessed 2026-10-28: whole bps, whole ppm, and returned `minBuyAmount`.
 - [0x Settler errors](https://github.com/0xProject/0x-settler/blob/master/src/core/SettlerErrors.sol): selector and full revert ABI.
 - [0x AllowedSlippage](https://github.com/0xProject/0x-settler/blob/master/src/interfaces/ISettlerBase.sol) and [AllowanceHolder](https://github.com/0xProject/0x-settler/blob/master/src/allowanceholder/IAllowanceHolder.sol): offline fixture ABI.
-- [Across swap approval](https://docs.across.to/api-reference/swap/approval/get): fractional tolerance and per-leg allocation.
+- [Across price a transfer](https://docs.across.to/api-reference/v1/quotes/post): `slippageBps`, `maxFee` and `destination.minAmount`.
 - [LayerZero request quotes](https://docs.layerzero.network/v2/developers/value-transfer-api/api-reference/quotes.md): numeric percent fee tolerance.
 - [LI.FI quote](https://docs.li.fi/api-reference/get-a-quote-for-a-token-transfer.md): numeric decimal fraction, range 0–1, and minimum received.
 

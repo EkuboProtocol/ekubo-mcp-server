@@ -642,11 +642,10 @@ the resulting execution plan remains compatible with the Ekubo wallet MCP.
 
 Never make an upstream URL a tool argument. Keeping upstreams
 operator-controlled prevents the MCP server from becoming an arbitrary proxy.
-The deployment also uses five Worker secrets:
+The deployment also uses four Worker secrets:
 
 - `ZERO_X_API_KEY`
 - `ACROSS_API_KEY`
-- `ACROSS_INTEGRATOR_ID`
 - `LAYER_ZERO_API_KEY`
 - `LI_FI_API_KEY`
 
@@ -656,8 +655,8 @@ missing. Bind them to the production `mcp` Worker under **Settings > Variables
 & Secrets**; Cloudflare build variables are not available at runtime.
 
 0x requests use Swap API v2's AllowanceHolder endpoints. Across requests use
-`GET /swap/approval` with bearer authentication and the configured integrator
-ID. LayerZero requests use the Value Transfer API at
+the Across API's `POST https://api.across.to/v1/quotes` with bearer
+authentication; the API key identifies the integrator. LayerZero requests use the Value Transfer API at
 `https://transfer.layerzero-api.com/v1` with `x-api-key` authentication:
 `POST /quotes` for a transfer and `GET /status/{quoteId}` for its progress,
 plus the unauthenticated `GET /chains` that maps EIP-155 chain IDs onto the

@@ -9,7 +9,7 @@ const versions = ["2025-03-26", "2025-11-25", "2026-07-28"];
 const verifiedContext = Symbol.for("cloudflare.workers-oauth-provider.verified-context.v1");
 const env = {
   ARTIFACT_STORE: fakeArtifactStore(), EKUBO_API_URL: "https://api.test", EKUBO_QUOTER_URL: "https://quoter.test",
-  ZERO_X_API_KEY: "unused", ACROSS_API_KEY: "unused", ACROSS_INTEGRATOR_ID: "unused",
+  ZERO_X_API_KEY: "unused", ACROSS_API_KEY: "unused",
   LAYER_ZERO_API_KEY: "unused", LI_FI_API_KEY: "unused",
   ALLOWED_HOSTNAMES: "mcp.ekubo.org", ALLOWED_ORIGINS: "https://client.test",
 };
