@@ -188,27 +188,42 @@ interface ZeroXQuote {
   [key: string]: unknown;
 }
 
+// Across API (https://api.across.to/v1). Only the fields this adapter reads
+// are typed; the full response is kept as the raw quote.
 interface AcrossQuote {
-  inputAmount: string;
-  maxInputAmount: string;
-  expectedOutputAmount: string;
-  minOutputAmount: string;
-  expectedFillTime?: number;
-  quoteExpiryTimestamp?: number;
-  checks?: {
-    allowance?: { token: Address; spender: Address; actual?: string };
-  };
-  approvalTxns?: AcrossTransaction[];
-  swapTx: AcrossTransaction;
+  orderId?: string;
+  expiresAt?: string;
+  expectedFillTimeMs?: number;
+  origin: { token: AcrossTokenRef; amount: string; maxAmount: string };
+  destination: { token: AcrossTokenRef; amount: string; minAmount: string };
+  nextActions?: AcrossAction[];
   [key: string]: unknown;
 }
 
-interface AcrossTransaction {
+interface AcrossTokenRef {
   chainId: number;
-  to: Address;
-  data: Hex;
+  address: string;
+}
+
+interface AcrossAction {
+  kind: string;
+  id: string;
+  chainId?: number;
+  ecosystem?: string;
+  tokenAddress?: string;
+  spender?: string;
+  amount?: string;
+  to?: string;
+  data?: Hex;
   value?: string;
-  gas?: string;
+  estimatedOriginGas?: { gasUnits?: string };
+}
+
+interface AcrossExecution {
+  approvals: UnsignedTransaction[];
+  spender: Address | null;
+  transaction: UnsignedTransaction;
+  gas: number | null;
 }
 
 interface LayerZeroChain {
@@ -309,7 +324,7 @@ interface LiFiStatusTransaction {
 
 const ZERO_X_NATIVE_TOKEN = "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE";
 const ZERO_X_DEFAULT_URL = "https://api.0x.org";
-const ACROSS_DEFAULT_URL = "https://app.across.to/api";
+const ACROSS_DEFAULT_URL = "https://api.across.to";
 const ACROSS_PREVIEW_DEPOSITOR = "0x0000000000000000000000000000000000000001";
 const LAYERZERO_DEFAULT_URL = "https://transfer.layerzero-api.com/v1";
 const LAYERZERO_NATIVE_TOKEN = ZERO_X_NATIVE_TOKEN;
@@ -1169,70 +1184,201 @@ async function quoteAcross(
       );
     }
   }
-  if (!env.ACROSS_API_KEY || !env.ACROSS_INTEGRATOR_ID) {
+  if (!env.ACROSS_API_KEY) {
     throw new ServiceError(
       "provider_not_configured",
       "Across is not configured for this deployment",
     );
   }
+  const url = new URL(
+    "v1/quotes",
+    normalizedBase(env.ACROSS_API_URL ?? ACROSS_DEFAULT_URL),
+  ).toString();
+  const quote = await fetchAcross(url, env.ACROSS_API_KEY, fetcher, {
+    body: acrossQuoteRequest(intent, destinationChainId),
+  });
+  const execution = acrossExecution(quote, intent);
+  return {
+    source: "across",
+    sourceUrl: url,
+    raw: quote,
+    providerQuoteId: quote.orderId ?? null,
+    amountIn: BigInt(quote.origin.amount),
+    amountOut: BigInt(quote.destination.amount),
+    minimumAmountOut: BigInt(quote.destination.minAmount),
+    maximumAmountIn: BigInt(quote.origin.maxAmount),
+    estimatedGas: execution.gas,
+    priceImpact: null,
+    transaction: execution.transaction,
+    approvalRequired: execution.approvals.length > 0,
+    approvalSpender: execution.spender,
+    approvalActual: null,
+    approvalTransactions: execution.approvals,
+    quoteExpiryTimestamp: acrossExpiry(quote.expiresAt),
+    expectedFillTime: acrossFillTimeSeconds(quote.expectedFillTimeMs),
+  };
+}
+
+/**
+ * Builds the POST /v1/quotes body. The body is strict upstream, so only
+ * documented fields are sent. The plan executes approvals and one transaction
+ * from the wallet, so the request declares exactly those operations and an
+ * exact-amount approval: Across then funds the order with an approval and an
+ * on-chain `prefunded-store` deposit, never a signature to POST back.
+ */
+function acrossQuoteRequest(
+  intent: QuoteSelectionIntent,
+  destinationChainId: string,
+): Record<string, unknown> {
   const depositor = intent.sender
     ? getAddress(intent.sender)
     : ACROSS_PREVIEW_DEPOSITOR;
-  const url = new URL(
-    "swap/approval",
-    normalizedBase(env.ACROSS_API_URL ?? ACROSS_DEFAULT_URL),
-  );
-  url.searchParams.set(
-    "tradeType",
-    intent.quoteType === "exact_output" ? "exactOutput" : "exactInput",
-  );
-  url.searchParams.set("amount", intent.amount);
-  url.searchParams.set("inputToken", getAddress(intent.tokenIn));
-  url.searchParams.set("outputToken", getAddress(intent.tokenOut));
-  url.searchParams.set("originChainId", intent.chainId);
-  url.searchParams.set("destinationChainId", destinationChainId);
-  url.searchParams.set("depositor", depositor);
-  url.searchParams.set("integratorId", env.ACROSS_INTEGRATOR_ID);
-  url.searchParams.set("strictTradeType", "true");
-  if (!intent.sender) url.searchParams.set("skipOriginTxEstimation", "true");
-  if (intent.recipient)
-    url.searchParams.set("recipient", getAddress(intent.recipient));
-  if (intent.slippageBps !== undefined)
-    url.searchParams.set("slippage", (intent.slippageBps / 10_000).toString());
+  const recipient = intent.recipient ? getAddress(intent.recipient) : depositor;
+  const exactOutput = intent.quoteType === "exact_output";
+  return {
+    origin: {
+      token: { chainId: Number(intent.chainId), address: getAddress(intent.tokenIn) },
+      ...(exactOutput ? {} : { amount: intent.amount }),
+      depositor,
+    },
+    destination: {
+      token: { chainId: Number(destinationChainId), address: getAddress(intent.tokenOut) },
+      ...(exactOutput ? { amount: intent.amount } : {}),
+      recipient,
+    },
+    amountType: exactOutput ? "exact_output" : "exact_input",
+    capabilities: {
+      operations: [
+        { kind: "approve_token", ecosystem: "evm" },
+        { kind: "send_transaction", ecosystem: "evm" },
+      ],
+    },
+    authorizationPolicy: { allowedTypes: ["approval"], approvalAmount: "exact" },
+    // The Across API still accepts whole-bps slippage beside its USD-loss
+    // `maxFee`; maxFee also bounds fees, so it is not a slippage substitute.
+    ...(intent.slippageBps === undefined ? {} : { slippageBps: intent.slippageBps }),
+  };
+}
 
-  const quote = await fetchJson<AcrossQuote>(url.toString(), fetcher, {
-    headers: { Authorization: `Bearer ${env.ACROSS_API_KEY}` },
-  });
-  if (!quote.swapTx) {
-    throw new ServiceError(
-      "invalid_upstream_response",
-      "Across quote omitted swapTx",
-      quote,
-    );
+/**
+ * Across answers with two error envelopes: a flat `{ code, message }` from its
+ * gateway and `{ error: { code, message, ... } }` from its services. Both are
+ * normalized to the code and message they carry.
+ */
+async function fetchAcross(
+  url: string,
+  apiKey: string,
+  fetcher: Fetcher,
+  request: { body: Record<string, unknown> },
+): Promise<AcrossQuote> {
+  try {
+    return await fetchJson<AcrossQuote>(url, fetcher, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(request.body),
+    });
+  } catch (error) {
+    const nested = (
+      error instanceof ServiceError
+        ? (error.details as { error?: { code?: unknown; message?: unknown } })
+        : undefined
+    )?.error;
+    if (
+      error instanceof ServiceError &&
+      typeof nested?.code === "string" &&
+      typeof nested.message === "string"
+    ) {
+      throw new ServiceError(nested.code, `Across: ${nested.message}`, error.details);
+    }
+    throw error;
+  }
+}
+
+/**
+ * Reads the quote's ordered `nextActions` into the approvals and the one
+ * deposit transaction the plan executes. A quote this plan cannot express
+ * (a signature, a Solana step, a POST back to Across) is refused rather than
+ * partially executed.
+ */
+function acrossExecution(
+  quote: AcrossQuote,
+  intent: QuoteSelectionIntent,
+): AcrossExecution {
+  const actions = quote.nextActions ?? [];
+  const approvals: UnsignedTransaction[] = [];
+  let spender: Address | null = null;
+  const transactions: AcrossAction[] = [];
+  for (const action of actions) {
+    if (action.chainId !== Number(intent.chainId) || action.ecosystem !== "evm") {
+      throw acrossUnsupported(quote, `${action.id} is not an EVM action on chain ${intent.chainId}`);
+    }
+    if (action.kind === "approve_token") {
+      spender = getAddress(action.spender as Address);
+      approvals.push(acrossApproval(quote, intent, action, spender));
+    } else if (action.kind === "send_transaction") {
+      transactions.push(action);
+    } else {
+      throw acrossUnsupported(quote, `${action.kind} is not a transaction`);
+    }
+  }
+  const [deposit] = transactions;
+  if (transactions.length !== 1 || deposit.to === undefined || deposit.data === undefined) {
+    throw acrossUnsupported(quote, "expected exactly one deposit transaction");
   }
   return {
-    source: "across",
-    sourceUrl: url.toString(),
-    raw: quote,
-    providerQuoteId: null,
-    amountIn: BigInt(quote.inputAmount),
-    amountOut: BigInt(quote.expectedOutputAmount),
-    minimumAmountOut: BigInt(quote.minOutputAmount),
-    maximumAmountIn: BigInt(quote.maxInputAmount),
-    estimatedGas: quote.swapTx.gas ? Number(quote.swapTx.gas) : null,
-    priceImpact: null,
-    transaction: acrossTransaction(quote.swapTx),
-    approvalRequired:
-      (quote.approvalTxns?.length ?? 0) > 0 || quote.checks?.allowance != null,
-    approvalSpender: quote.checks?.allowance?.spender ?? null,
-    approvalActual:
-      quote.checks?.allowance?.actual != null
-        ? BigInt(quote.checks.allowance.actual)
-        : null,
-    approvalTransactions: [],
-    quoteExpiryTimestamp: quote.quoteExpiryTimestamp ?? null,
-    expectedFillTime: quote.expectedFillTime ?? null,
+    approvals,
+    spender,
+    // The gas estimate is informational upstream (a lower bound on some
+    // chains), so it is reported but not used as the transaction's limit.
+    transaction: toUnsignedTransaction(intent.chainId, {
+      to: deposit.to as Address,
+      data: deposit.data,
+      value: deposit.value,
+    }),
+    gas: gasUnits(deposit.estimatedOriginGas?.gasUnits),
   };
+}
+
+function acrossApproval(
+  quote: AcrossQuote,
+  intent: QuoteSelectionIntent,
+  action: AcrossAction,
+  spender: Address,
+): UnsignedTransaction {
+  const amount = BigInt(action.amount ?? "-1");
+  const cap = BigInt(quote.origin.maxAmount);
+  if (
+    action.tokenAddress === undefined ||
+    getAddress(action.tokenAddress) !== getAddress(intent.tokenIn) ||
+    amount < 0n ||
+    amount > cap ||
+    (action.id === "approval-reset") !== (amount === 0n)
+  ) {
+    throw acrossUnsupported(quote, `${action.id} does not approve the input token within its funded cap`);
+  }
+  return erc20Approval(intent.chainId, intent.tokenIn, spender, amount);
+}
+
+function acrossUnsupported(quote: AcrossQuote, reason: string): ServiceError {
+  return new ServiceError(
+    "invalid_upstream_response",
+    `Across returned a quote this server cannot express as wallet transactions: ${reason}. Request a fresh quote or choose another source.`,
+    quote,
+  );
+}
+
+function acrossExpiry(expiresAt: string | undefined): number | null {
+  const parsed = expiresAt === undefined ? Number.NaN : Date.parse(expiresAt);
+  return Number.isFinite(parsed) ? Math.floor(parsed / 1000) : null;
+}
+
+function acrossFillTimeSeconds(milliseconds: number | undefined): number | null {
+  return typeof milliseconds === "number" && Number.isFinite(milliseconds) && milliseconds >= 0
+    ? Math.ceil(milliseconds / 1000)
+    : null;
 }
 
 function isCrossChainSource(source: QuoteCollectionSource): boolean {
@@ -2060,12 +2206,6 @@ function gasUnits(value: unknown): number | null {
   return parsed !== null && Number.isSafeInteger(parsed) && parsed > 0
     ? parsed
     : null;
-}
-
-function acrossTransaction(
-  transaction: AcrossTransaction,
-): UnsignedTransaction {
-  return toUnsignedTransaction(transaction.chainId.toString(), transaction);
 }
 
 /**

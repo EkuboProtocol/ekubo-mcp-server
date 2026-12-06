@@ -1,6 +1,6 @@
 import { fakeArtifactStore } from "./fake-r2.js";
 import { describe, expect, it } from "bun:test";
-import { decodeFunctionData, erc20Abi } from "viem";
+import { decodeFunctionData, erc20Abi, getAddress } from "viem";
 import {
   planStepKinds,
   planTargets,
@@ -31,7 +31,6 @@ const env: Env = {
   ZERO_X_API_KEY: "zero-x-test-key",
   ZERO_X_API_URL: "https://zero-x.test",
   ACROSS_API_KEY: "across-test-key",
-  ACROSS_INTEGRATOR_ID: "0xbeef",
   ACROSS_API_URL: "https://across.test",
   LAYER_ZERO_API_KEY: "unused",
   LI_FI_API_KEY: "unused",
@@ -634,72 +633,189 @@ describe("aggregated quote providers", () => {
     expect(planStepKinds(result)).toEqual(["execution"]);
   });
 
-  it("replaces the Across unlimited approval with an exact-amount approval", async () => {
+  const acrossIntent = {
+    chainId: "1",
+    destinationChainId: "4663",
+    tokenIn: tokenA,
+    tokenOut: tokenB,
+    quoteType: "exact_output",
+    amount: "100000000000000000",
+    source: "across",
+    slippageBps: 50,
+    sender,
+    recipient,
+  } as const;
+
+  function acrossQuote(nextActions: unknown[]) {
+    return {
+      orderId: "0xorder",
+      amountType: "exact_output",
+      expiresAt: "2033-05-18T03:33:20.000Z",
+      expectedFillTimeMs: 11_500,
+      origin: { token: { chainId: 1, address: tokenA }, amount: "201", maxAmount: "205" },
+      destination: {
+        token: { chainId: 4663, address: tokenB },
+        amount: "100000000000000000",
+        minAmount: "100000000000000000",
+      },
+      nextActions,
+    };
+  }
+
+  const acrossApprove = {
+    kind: "approve_token",
+    id: "approval",
+    chainId: 1,
+    ecosystem: "evm",
+    tokenAddress: tokenA,
+    spender,
+    amount: "205",
+  };
+  const acrossDeposit = {
+    kind: "send_transaction",
+    id: "prefunded-store",
+    chainId: 1,
+    ecosystem: "evm",
+    to: swapTarget,
+    data: "0xbbbb",
+    value: "3",
+    estimatedOriginGas: { gasUnits: "456789", amount: "1", decimals: 18 },
+  };
+
+  it("quotes Across through POST /v1/quotes as an approval and a deposit", async () => {
     let requestUrl = "";
+    let method = "";
     let authorization = "";
+    let body: Record<string, unknown> = {};
     const result = await prepareSwap(
       env,
-      {
-        chainId: "1",
-        destinationChainId: "4663",
-        tokenIn: tokenA,
-        tokenOut: tokenB,
-        quoteType: "exact_output",
-        amount: "100000000000000000",
-        source: "across",
-        slippageBps: 50,
-        sender,
-        recipient,
-      },
+      acrossIntent,
       (async (input: RequestInfo | URL, init?: RequestInit) => {
         requestUrl = input.toString();
+        method = init?.method ?? "GET";
         authorization = new Headers(init?.headers).get("authorization") ?? "";
-        return Response.json({
-          inputAmount: "201",
-          maxInputAmount: "205",
-          expectedOutputAmount: "100000000000000000",
-          minOutputAmount: "100000000000000000",
-          expectedFillTime: 12,
-          quoteExpiryTimestamp: 2_000_000_000,
-          checks: { allowance: { token: tokenA, spender } },
-          approvalTxns: [
-            {
-              chainId: 1,
-              to: tokenA,
-              data: "0xaaaa",
-              value: "0",
-            },
-          ],
-          swapTx: {
-            chainId: 1,
-            to: swapTarget,
-            data: "0xbbbb",
-            value: "3",
-            gas: "456789",
-          },
-        });
+        body = JSON.parse(String(init?.body));
+        return Response.json(acrossQuote([acrossApprove, acrossDeposit]));
       }) as typeof fetch,
     );
 
-    const url = new URL(requestUrl);
-    expect(url.pathname).toBe("/swap/approval");
-    expect(url.searchParams.get("tradeType")).toBe("exactOutput");
-    expect(url.searchParams.get("originChainId")).toBe("1");
-    expect(url.searchParams.get("destinationChainId")).toBe("4663");
-    expect(url.searchParams.get("integratorId")).toBe("0xbeef");
+    expect(requestUrl).toBe("https://across.test/v1/quotes");
+    expect(method).toBe("POST");
     expect(authorization).toBe("Bearer across-test-key");
+    expect(body).toEqual({
+      origin: { token: { chainId: 1, address: getAddress(tokenA) }, depositor: sender },
+      destination: {
+        token: { chainId: 4663, address: getAddress(tokenB) },
+        amount: "100000000000000000",
+        recipient,
+      },
+      amountType: "exact_output",
+      capabilities: {
+        operations: [
+          { kind: "approve_token", ecosystem: "evm" },
+          { kind: "send_transaction", ecosystem: "evm" },
+        ],
+      },
+      authorizationPolicy: { allowedTypes: ["approval"], approvalAmount: "exact" },
+      slippageBps: 50,
+    });
     expect(result.action).toBe("ekubo_bridge");
     expect(result.source).toBe("across");
     expect(planStepKinds(result)).toEqual(["approval", "execution"]);
-    expect(planTransactions(result)[0].data).not.toBe("0xaaaa");
     const acrossApproval = decodeFunctionData({
       abi: erc20Abi,
       data: planTransactions(result)[0].data,
     });
     expect(acrossApproval.functionName).toBe("approve");
     expect(acrossApproval.args).toEqual([spender, 205n]);
+    expect(planTransactions(result)[1].to).toBe(swapTarget);
+    expect(planTransactions(result)[1].data).toBe("0xbbbb");
     expect(planTransactions(result)[1].value).toBe("3");
+    expect(result.quote.provider_quote_id).toBe("0xorder");
+    expect(result.quote.maximum_amount_in).toBe("205");
     expect(result.quote.expected_fill_time_seconds).toBe(12);
+    expect(result.quote.quote_expiry_timestamp).toBe(2_000_000_000);
+  });
+
+  it("keeps Across's reset to zero ahead of a USDT-class approval", async () => {
+    const result = await prepareSwap(
+      env,
+      acrossIntent,
+      (async (_input: RequestInfo | URL) =>
+        Response.json(
+          acrossQuote([
+            { ...acrossApprove, id: "approval-reset", amount: "0" },
+            acrossApprove,
+            acrossDeposit,
+          ]),
+        )) as typeof fetch,
+    );
+    expect(planStepKinds(result)).toEqual(["approval", "approval", "execution"]);
+    const [reset, approval] = planTransactions(result)
+      .slice(0, 2)
+      .map((transaction: { data: `0x${string}` }) => decodeFunctionData({ abi: erc20Abi, data: transaction.data }).args);
+    expect(reset).toEqual([spender, 0n]);
+    expect(approval).toEqual([spender, 205n]);
+  });
+
+  it("refuses an Across quote that needs a signature posted back", async () => {
+    await expect(
+      prepareSwap(
+        env,
+        acrossIntent,
+        (async (_input: RequestInfo | URL) =>
+          Response.json(
+            acrossQuote([
+              { kind: "sign_typed_data", id: "funding", chainId: 1, ecosystem: "evm", typedData: {} },
+              { kind: "submit_execution", id: "submit-execution", inputs: ["funding"] },
+            ]),
+          )) as typeof fetch,
+      ),
+    ).rejects.toMatchObject({
+      details: [{ source: "across", code: "invalid_upstream_response" }],
+    });
+  });
+
+  it("refuses an Across approval above the funded cap", async () => {
+    await expect(
+      prepareSwap(
+        env,
+        acrossIntent,
+        (async (_input: RequestInfo | URL) =>
+          Response.json(acrossQuote([{ ...acrossApprove, amount: "206" }, acrossDeposit]))) as typeof fetch,
+      ),
+    ).rejects.toMatchObject({
+      details: [{ source: "across", code: "invalid_upstream_response" }],
+    });
+  });
+
+  it("reports Across's nested error code and message", async () => {
+    await expect(
+      prepareSwap(
+        env,
+        acrossIntent,
+        (async (_input: RequestInfo | URL) =>
+          Response.json(
+            {
+              error: {
+                type: "policy",
+                code: "policy.amount_out_of_range",
+                message: "worst-case relayer costs exceed the minimum output",
+                param: "origin.amount",
+              },
+            },
+            { status: 400 },
+          )) as typeof fetch,
+      ),
+    ).rejects.toMatchObject({
+      details: [
+        {
+          source: "across",
+          code: "policy.amount_out_of_range",
+          message: "Across: worst-case relayer costs exceed the minimum output",
+        },
+      ],
+    });
   });
 
   it("returns an available 0x option when Ekubo is unavailable", async () => {

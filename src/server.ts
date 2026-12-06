@@ -4109,7 +4109,7 @@ compare; set include_raw_quotes to add the untouched provider responses. There i
 no second preparation call, so no quote is fetched twice and the compared quote is
 the executed one. If either requested
 provider fails, the result marks the set incomplete and instructs the user to retry.
-Cross-chain requests use the Across Swap API, LayerZero's Value Transfer API,
+Cross-chain requests use the Across API, LayerZero's Value Transfer API,
 and the LI.FI API, each included where it is configured. Provider API keys are server-side
 and are never accepted as tool arguments.
 
@@ -4153,10 +4153,15 @@ GET /{chainId}/{signedAmount}/{specifiedToken}/{otherToken}
 - exact_input maps to sellAmount; exact_output maps to buyAmount.
 - Exact-output approval uses maxSellAmount; when the plan creates an allowance, it clears the leftover after execution.
 
-Across:
+Across (Across API, https://api.across.to/v1):
 - Requires different origin and destination chain IDs.
-- exact_input maps to tradeType=exactInput; exact_output maps to tradeType=exactOutput.
-- Returned approvalTxns and swapTx are preserved as unsigned transactions.
+- POST /v1/quotes; exact_input and exact_output map to amountType of the same name.
+- The request allows only token approvals and transactions, with an exact-amount
+  approval, so the quote is funded by an approval and one prefunded-store deposit
+  transaction. A quote that asks for a signature or a submission back to Across
+  is refused rather than partially planned.
+- destination.minAmount becomes minimum_amount_out, origin.maxAmount
+  maximum_amount_in, and orderId provider_quote_id.
 
 LayerZero (Value Transfer API, https://transfer.layerzero-api.com/v1):
 - Requires different origin and destination chain IDs.

@@ -15,7 +15,6 @@ const env = {
   LAYER_ZERO_API_KEY: "",
   LI_FI_API_KEY: "",
   ACROSS_API_KEY: "across-test-key",
-  ACROSS_INTEGRATOR_ID: "test-integrator",
   ALLOWED_ORIGINS: "https://mcp.ekubo.org",
 };
 const context = {} as unknown as ExecutionContext;

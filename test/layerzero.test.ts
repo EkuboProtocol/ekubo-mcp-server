@@ -27,7 +27,6 @@ function envFor(host: string): Env {
     EKUBO_QUOTER_URL: "https://quoter.test",
     ZERO_X_API_KEY: "zero-x-test-key",
     ACROSS_API_KEY: "across-test-key",
-    ACROSS_INTEGRATOR_ID: "0xbeef",
     ACROSS_API_URL: "https://across.test",
     LAYER_ZERO_API_KEY: "layerzero-test-key",
     LI_FI_API_KEY: "",
@@ -134,16 +133,22 @@ function layerZeroFetcher(
     }
     if (url.startsWith("https://across.test/")) {
       return Response.json({
-        inputAmount: "1000",
-        maxInputAmount: "1000",
-        expectedOutputAmount: "970",
-        minOutputAmount: "960",
-        swapTx: { chainId: 1, to: acrossTarget, data: "0xacac", value: "0" },
+        orderId: "0xacross",
+        origin: { token: { chainId: 1, address: tokenA }, amount: "1000", maxAmount: "1000" },
+        destination: { token: { chainId: 8453, address: tokenB }, amount: "970", minAmount: "960" },
+        nextActions: [
+          { kind: "send_transaction", id: "prefunded-store", chainId: 1, ecosystem: "evm", to: acrossTarget, data: "0xacac", value: "0" },
+        ],
       });
     }
     throw new Error(`unexpected request ${url}`);
   }) as typeof fetch;
   return { fetcher, requests };
+}
+
+// Across also answers on /v1/quotes, so LayerZero's requests are told apart by host.
+function isLayerZeroQuote(url: string): boolean {
+  return url.includes("/quotes") && !url.startsWith("https://across.test/");
 }
 
 const bridgeIntent = {
@@ -172,7 +177,7 @@ describe("LayerZero value transfers", () => {
     );
 
     const quoteRequest = requests.find((request) =>
-      request.url.includes("/quotes"),
+      isLayerZeroQuote(request.url),
     );
     expect(quoteRequest?.apiKey).toBe("layerzero-test-key");
     expect(quoteRequest?.body).toMatchObject({
@@ -278,7 +283,7 @@ describe("LayerZero value transfers", () => {
       requests.filter((request) => request.url.includes("/chains")),
     ).toHaveLength(1);
     expect(
-      requests.filter((request) => request.url.includes("/quotes")),
+      requests.filter((request) => isLayerZeroQuote(request.url)),
     ).toHaveLength(2);
   });
 
@@ -443,7 +448,7 @@ describe("LayerZero value transfers", () => {
     const result = await getQuotesWithPlans(envFor(host), bridgeIntent, fetcher);
 
     const quoteRequest = requests.find((request) =>
-      request.url.includes("/quotes"),
+      isLayerZeroQuote(request.url),
     );
     expect(quoteRequest?.body).toMatchObject({
       srcWalletAddress: "0x0000000000000000000000000000000000000001",

@@ -53,7 +53,6 @@ const env: Env = {
   EKUBO_QUOTER_URL: "https://quoter.test",
   ZERO_X_API_KEY: "unused",
   ACROSS_API_KEY: "unused",
-  ACROSS_INTEGRATOR_ID: "unused",
   LAYER_ZERO_API_KEY: "unused",
   LI_FI_API_KEY: "unused",
 };

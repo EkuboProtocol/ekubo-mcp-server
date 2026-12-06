@@ -25,7 +25,6 @@ const env = {
   EKUBO_QUOTER_URL: "https://quoter.test",
   ZERO_X_API_KEY: "zero-x-test-key",
   ACROSS_API_KEY: "across-test-key",
-  ACROSS_INTEGRATOR_ID: "test-integrator",
   LAYER_ZERO_API_KEY: "unused",
   LI_FI_API_KEY: "unused",
   ALLOWED_ORIGINS: "https://mcp.ekubo.org",

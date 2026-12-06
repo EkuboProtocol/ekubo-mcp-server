@@ -16,7 +16,6 @@ const env = {
   EKUBO_QUOTER_URL: "https://quoter.test",
   ZERO_X_API_KEY: "zero-x-secret-for-redaction-test",
   ACROSS_API_KEY: "across-secret-for-redaction-test",
-  ACROSS_INTEGRATOR_ID: "unused",
   LAYER_ZERO_API_KEY: "unused",
   LI_FI_API_KEY: "unused",
   ALLOWED_ORIGINS: "https://client.test",

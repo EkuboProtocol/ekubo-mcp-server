@@ -25,7 +25,6 @@ function envFor(overrides: Partial<Env> = {}): Env {
     EKUBO_QUOTER_URL: "https://quoter.test",
     ZERO_X_API_KEY: "zero-x-test-key",
     ACROSS_API_KEY: "across-test-key",
-    ACROSS_INTEGRATOR_ID: "0xbeef",
     ACROSS_API_URL: "https://across.test",
     LAYER_ZERO_API_KEY: "",
     LI_FI_API_KEY: "lifi-test-key",
@@ -56,11 +55,12 @@ const quoteResponse = {
 };
 
 const acrossResponse = {
-  inputAmount: "1000",
-  maxInputAmount: "1000",
-  expectedOutputAmount: "970",
-  minOutputAmount: "960",
-  swapTx: { chainId: 8453, to: acrossTarget, data: "0xacac", value: "0" },
+  orderId: "0xacross",
+  origin: { token: { chainId: 8453, address: tokenA }, amount: "1000", maxAmount: "1000" },
+  destination: { token: { chainId: 42161, address: tokenB }, amount: "970", minAmount: "960" },
+  nextActions: [
+    { kind: "send_transaction", id: "prefunded-store", chainId: 8453, ecosystem: "evm", to: acrossTarget, data: "0xacac", value: "0" },
+  ],
 };
 
 function lifiFetcher(options: { quote?: unknown; status?: number } = {}) {
