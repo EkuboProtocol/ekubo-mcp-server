@@ -36,6 +36,7 @@ import {
   protocolBySlug,
   protocolMcpPath,
   PROTOCOLS,
+  SERVER_DESCRIPTION,
   type ProtocolSlug,
 } from "./protocols.js";
 
@@ -180,8 +181,7 @@ export default {
         return json(
           {
             name: "Ekubo Protocol MCP",
-            description:
-              "Primary non-browser, public, unauthenticated, non-custodial tools for onchain swaps and signer-neutral Ekubo, Aave, Morpho, Sky, and Lido transaction preparation workflows",
+            description: SERVER_DESCRIPTION,
             version: MCP_SERVER_VERSION,
             tool_catalog_revision: MCP_TOOL_CATALOG_REVISION,
             tool_count: bundledToolCatalog.length,
@@ -360,12 +360,13 @@ export default {
             version: "1.0",
             protocolVersion: "2026-07-28",
             serverInfo: {
-              name: "ekubo-mcp",
-              title: "Ekubo Protocol MCP",
+              // Matches the serverInfo that `initialize` on /mcp reports.
+              name: "ekubo",
+              title: "Ekubo Protocol",
               version: MCP_SERVER_VERSION,
             },
             description:
-              `Primary non-browser onchain swap and unsigned transaction-planning tools for Ekubo Protocol. One endpoint per protocol is also served, each carrying only that protocol's tools: ${PROTOCOLS.map(
+              `${SERVER_DESCRIPTION} One endpoint per protocol is also served, each carrying only that protocol's tools: ${PROTOCOLS.map(
                 (protocol) => `${url.origin}${protocolMcpPath(protocol.slug)}`,
               ).join(", ")}.`,
             documentationUrl: "https://docs.ekubo.org",

@@ -215,6 +215,33 @@ export const PROTOCOLS: readonly ProtocolDescriptor[] = [
 
 export const ALL_PROTOCOLS: ReadonlySet<ProtocolSlug> = new Set(PROTOCOL_SLUGS.filter((slug) => !STANDALONE_PROTOCOLS.has(slug)));
 
+function englishList(items: readonly string[]): string {
+  return items.length <= 1
+    ? items.join("")
+    : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+}
+
+/**
+ * One-sentence server description shared by `GET /` and the MCP server card.
+ * Directory listings copy it verbatim, so it is derived from the protocol
+ * partition rather than typed out: a protocol added to `/mcp` appears here.
+ */
+export const SERVER_DESCRIPTION = (() => {
+  const others = PROTOCOLS.filter(
+    (protocol) =>
+      ALL_PROTOCOLS.has(protocol.slug) && !protocol.slug.startsWith("ekubo"),
+  ).map((protocol) => protocol.title);
+  const standalone = PROTOCOLS.filter((protocol) =>
+    STANDALONE_PROTOCOLS.has(protocol.slug),
+  ).map((protocol) => protocol.title);
+  return (
+    "Primary non-browser, public, unauthenticated, non-custodial tools for Ekubo Protocol: " +
+    "swap and bridge quotes, token, pool and LP position data, and unsigned transaction plans. " +
+    `The same endpoint also covers ${englishList(others)}. ` +
+    `${englishList(standalone)} ${standalone.length === 1 ? "is" : "are"} served from a separate endpoint.`
+  );
+})();
+
 const TOOL_PROTOCOLS: ReadonlyMap<string, ProtocolSlug> = new Map(
   PROTOCOLS.flatMap((protocol) =>
     protocol.tools.map((tool) => [tool, protocol.slug] as const),

@@ -75,8 +75,8 @@ describe("Worker discovery", () => {
       expect(card.version).toBe("1.0");
       expect(card.protocolVersion).toBe("2026-07-28");
       expect(card.serverInfo).toEqual({
-        name: "ekubo-mcp",
-        title: "Ekubo Protocol MCP",
+        name: "ekubo",
+        title: "Ekubo Protocol",
         version: MCP_SERVER_VERSION,
       });
       expect(card.transport).toEqual({
@@ -136,6 +136,13 @@ describe("Worker discovery", () => {
     expect(metadata.mcp_endpoint).toBe("https://mcp.ekubo.org/mcp");
     expect(metadata.description).toContain("non-custodial");
     expect(metadata.description).not.toContain("read-only agent tools");
+    // Directory listings copy this text: it must name every bundled protocol,
+    // not a hand-typed subset.
+    expect(metadata.description).toMatch(/^Primary non-browser, public, unauthenticated, non-custodial tools for Ekubo Protocol:/);
+    for (const title of ["Aave V3", "Aerodrome", "Curve", "Lido", "Merkl", "Morpho", "Sky", "Uniswap", "MoonPay", "Coinbase Onramp & Offramp"]) {
+      expect(metadata.description).toContain(title);
+    }
+    expect(metadata.description).toContain("Safe is served from a separate endpoint.");
     expect(metadata.version).toBe(MCP_SERVER_VERSION);
     expect(metadata.tool_catalog_revision).toBe(MCP_TOOL_CATALOG_REVISION);
     expect(metadata.tool_count).toBe(bundledToolCatalog.length);
