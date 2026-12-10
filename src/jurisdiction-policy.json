@@ -422,6 +422,17 @@
           ]
         },
         {
+          "address": "0x176cde2a6ae48dc6af7c3b6fff52b3f15cdda6d2",
+          "symbol": "SBUX",
+          "provenance": [
+            {
+              "source": "issuer-registry",
+              "ref": "https://api.robinhood.com/rhj/assets sha256:2e896a340215bb27bdf69a37f3a3084d2587583cf11ee28055337436b5babed7",
+              "observed_at": "2026-12-10T14:03:31Z"
+            }
+          ]
+        },
+        {
           "address": "0x1af6446f07eb1d97c546afc8c9544cbdf3ad5137",
           "symbol": "ASTS",
           "provenance": [
@@ -529,6 +540,17 @@
               "source": "issuer-registry",
               "ref": "https://api.robinhood.com/rhj/assets sha256:ae51218019c2f7533f9a959f5c75d25b8461bfd5c288c277b1aa98277bc979ac",
               "observed_at": "2026-10-06T12:10:00Z"
+            }
+          ]
+        },
+        {
+          "address": "0x22d8e3b004288da6da60195a17031eba47d537e7",
+          "symbol": "MNST",
+          "provenance": [
+            {
+              "source": "issuer-registry",
+              "ref": "https://api.robinhood.com/rhj/assets sha256:2e896a340215bb27bdf69a37f3a3084d2587583cf11ee28055337436b5babed7",
+              "observed_at": "2026-12-10T14:03:31Z"
             }
           ]
         },
@@ -1677,6 +1699,17 @@
           ]
         },
         {
+          "address": "0x677406e6d47a78dd9416cad79d93f8551282e5f6",
+          "symbol": "CMG",
+          "provenance": [
+            {
+              "source": "issuer-registry",
+              "ref": "https://api.robinhood.com/rhj/assets sha256:2e896a340215bb27bdf69a37f3a3084d2587583cf11ee28055337436b5babed7",
+              "observed_at": "2026-12-10T14:03:31Z"
+            }
+          ]
+        },
+        {
           "address": "0x6ddb95405db6179012bff2fff7e0f8d49cf00137",
           "symbol": "NASA",
           "provenance": [
@@ -2317,6 +2350,17 @@
           ]
         },
         {
+          "address": "0x999129f011665f03516186bbf1a61476bc531323",
+          "symbol": "DPZ",
+          "provenance": [
+            {
+              "source": "issuer-registry",
+              "ref": "https://api.robinhood.com/rhj/assets sha256:2e896a340215bb27bdf69a37f3a3084d2587583cf11ee28055337436b5babed7",
+              "observed_at": "2026-12-10T14:03:31Z"
+            }
+          ]
+        },
+        {
           "address": "0x99d9d8663545151603863c5acbd6fc3218899009",
           "symbol": "AMBA",
           "provenance": [
@@ -2381,6 +2425,17 @@
           ]
         },
         {
+          "address": "0x9b9c7ef9f0831dd4af6de6c525a04a792d577cc4",
+          "symbol": "PEP",
+          "provenance": [
+            {
+              "source": "issuer-registry",
+              "ref": "https://api.robinhood.com/rhj/assets sha256:2e896a340215bb27bdf69a37f3a3084d2587583cf11ee28055337436b5babed7",
+              "observed_at": "2026-12-10T14:03:31Z"
+            }
+          ]
+        },
+        {
           "address": "0x9bff87700337babf5099e99f322f888dafb1d551",
           "symbol": "V",
           "provenance": [
@@ -2388,6 +2443,17 @@
               "source": "issuer-registry",
               "ref": "https://api.robinhood.com/rhj/assets sha256:72d345fcd2d2acce4f77f4bbab5107d717074b5f567c21f734706705fd205b96",
               "observed_at": "2026-11-21T20:58:58Z"
+            }
+          ]
+        },
+        {
+          "address": "0x9ceed531991d5c04c69a2497056c4b3e984bca4d",
+          "symbol": "DASH",
+          "provenance": [
+            {
+              "source": "issuer-registry",
+              "ref": "https://api.robinhood.com/rhj/assets sha256:2e896a340215bb27bdf69a37f3a3084d2587583cf11ee28055337436b5babed7",
+              "observed_at": "2026-12-10T14:03:31Z"
             }
           ]
         },
@@ -3348,6 +3414,17 @@
               "source": "v1-list",
               "ref": "EkuboProtocol/ekubo-mcp-server@d71a6d9:src/token-restrictions.ts RHC_STOCK_TOKEN_ADDRESSES",
               "observed_at": "2026-10-06T12:10:00Z"
+            }
+          ]
+        },
+        {
+          "address": "0xd938e7a9dfc827151815f0caa2da82dca01de137",
+          "symbol": "KO",
+          "provenance": [
+            {
+              "source": "issuer-registry",
+              "ref": "https://api.robinhood.com/rhj/assets sha256:2e896a340215bb27bdf69a37f3a3084d2587583cf11ee28055337436b5babed7",
+              "observed_at": "2026-12-10T14:03:31Z"
             }
           ]
         },

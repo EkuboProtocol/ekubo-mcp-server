@@ -53,7 +53,7 @@ const V2_COUNTRIES = [
  * the same digest; change all three together.
  */
 const POLICY_SHA256 =
-  "7de0c65b863fdf2a69d95f7a9a6509e36f19d846035a2a77b15b5fe059cc55ff";
+  "e1abeabb1e7f444b1b66ad68d6ba2d5b1df395cbe1e5b10aced3fa799a457de5";
 
 /** The CLO EKU-853 §3 notice, copied from the decision, not from the source. */
 const CLO_NOTICE = "A quote, execution plan, simulation or wallet approval is not permission to trade. Robinhood Stock Tokens are tokenised debt securities subject to issuer restrictions and applicable law. Before requesting signatures or submitting approvals or trades, establish the user's relevant jurisdiction and eligibility, including location, residence or entity incorporation, US-person status under Regulation S, any person for whose account or benefit the transaction is made, and issuer Prohibited Investor restrictions. Never infer these facts from an agent or server IP. If required facts or asset-policy coverage are unknown, do not proceed. Only the user or an authorized representative of the actual investor may provide an explicit factual attestation; an agent must not attest on their behalf. A known prohibited fact cannot be overridden by attestation. An attestation is not a license, legal exemption or substitute for required screening. Keep the attestation client-side; do not send it to the quote API or MCP server. No blanket disposal exemption applies.";
@@ -68,10 +68,12 @@ const CLASS_ADDRESSES = readFileSync(
  * Chain-4663 listings the issuer registry added after the CLO-approved class,
  * classified monotonically by the default-tokens generator (no new legal call).
  */
-const ISSUER_ADDITIONS = readFileSync(
-  new URL("./fixtures/jurisdiction-v2-issuer-additions-2026-11-21.txt", import.meta.url),
-  "utf8",
-).split("\n").filter(Boolean);
+const ISSUER_ADDITIONS = [
+  "jurisdiction-v2-issuer-additions-2026-11-21.txt",
+  "jurisdiction-v2-issuer-additions-2026-12-10.txt",
+].flatMap((name) =>
+  readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8").split("\n").filter(Boolean),
+);
 
 const V1_ADDRESSES = readFileSync(
   new URL("./fixtures/jurisdiction-v1-addresses.txt", import.meta.url),
@@ -114,9 +116,9 @@ describe("jurisdiction policy v2 data", () => {
     }
   });
 
-  it("classifies exactly the 200 CLO-approved and 11 issuer-added addresses as Stock Tokens", () => {
+  it("classifies exactly the 200 CLO-approved and 18 issuer-added addresses as Stock Tokens", () => {
     expect(CLASS_ADDRESSES).toHaveLength(200);
-    expect(ISSUER_ADDITIONS).toHaveLength(11);
+    expect(ISSUER_ADDITIONS).toHaveLength(18);
     const policy = JSON.parse(
       readFileSync(new URL("../src/jurisdiction-policy.json", import.meta.url), "utf8"),
     ) as { chains: Record<string, { rhj_stock_token: { address: string }[] }> };
