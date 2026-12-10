@@ -405,6 +405,42 @@ describe("EVM interface action preparation", () => {
     expect(otherPair.details?.token_id).not.toBe(tokenId);
   });
 
+  it("mints the TWAMM order id that Orders.saltToId returns on chain", () => {
+    // saltToId(minter, salt) read from the Ethereum Orders manager
+    // 0x3325428adB409c239E88ca472F50b0efe00E98B4 on 2026-12-10.
+    const minter = "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045";
+    const salt = `0x${"11".repeat(32)}` as const;
+    const onChainId =
+      54643609592511127356137314784005165062481869695498080663768812834765322906260n;
+    const create = prepareTwammOrder({
+      chainId: "1",
+      sender: minter,
+      sellToken: native,
+      buyToken: token2,
+      pendingTimestamp: "1000",
+      salt,
+      orders: [
+        { fee: "1", startTime: "1024", endTime: "2048", amount: "10000" },
+        { fee: "1", startTime: "1024", endTime: "3072", amount: "25000" },
+      ],
+    });
+
+    expect(create.details?.orders_manager).toBe(
+      "0x3325428adB409c239E88ca472F50b0efe00E98B4",
+    );
+    expect(create.details?.token_id).toBe(onChainId.toString());
+    // Every sell step must name the id the mint step creates, or the manager
+    // reverts with TokenDoesNotExist.
+    expect(planFunctions(create, ALL_ABI)).toEqual([
+      "mint",
+      "increaseSellAmount",
+      "increaseSellAmount",
+    ]);
+    const [mintArgs, ...sellArgs] = planArgs(create, ALL_ABI);
+    expect(mintArgs).toEqual([salt]);
+    expect(sellArgs.map((args) => args[0])).toEqual([onChainId, onChainId]);
+  });
+
   it("rejects TWAMM times the extension would reject", () => {
     const order = (startTime: string, endTime: string) => () =>
       prepareTwammOrder({

@@ -1,6 +1,5 @@
 import {
   calculateEvmTwammMaxSaleRate,
-  deriveEvmTwammOrderTokenId,
   encodeEvmTwammOrderConfig,
 } from "@ekubo/sdk";
 import {
@@ -219,15 +218,7 @@ export function prepareTwammOrder(input: {
   // form, so a deterministic id costs one extra call.
   const salt = input.salt ?? defaultOrderSalt(sender, input.chainId, parsedOrders);
   const ordersManager = ordersV3Address(input.chainId);
-  const tokenId = deriveEvmTwammOrderTokenId(
-    {
-      minter: sender,
-      salt,
-      chainId: BigInt(input.chainId),
-      contract: ordersManager,
-    },
-    keccak256,
-  );
+  const tokenId = orderTokenId(sender, salt, input.chainId, ordersManager);
   // The native value each call carries when the sell token is the native one.
   // A multicall let one msg.value cover every inner call; as separate steps
   // each call funds its own order, and the total is unchanged.
@@ -523,6 +514,34 @@ function positiveUnsigned(value: string, bits: number, label: string) {
     throw new ServiceError("invalid_integer", `${label} must be positive`);
   }
   return parsed;
+}
+
+/**
+ * `saltToId(minter, salt)` of an Orders manager: the whole keccak256 of the
+ * minter, the salt, the chain id and the manager, as four words. Orders does
+ * not narrow it the way Positions does (uint192), and `@ekubo/sdk` 0.0.10's
+ * `deriveEvmTwammOrderTokenId` returns only its upper 128 bits, an id that is
+ * never minted.
+ */
+function orderTokenId(
+  minter: Address,
+  salt: Hex,
+  chainId: string,
+  ordersManager: Address,
+): bigint {
+  return BigInt(
+    keccak256(
+      encodeAbiParameters(
+        [
+          { type: "address" },
+          { type: "bytes32" },
+          { type: "uint256" },
+          { type: "address" },
+        ],
+        [minter, salt, BigInt(chainId), ordersManager],
+      ),
+    ),
+  );
 }
 
 function defaultOrderSalt(
