@@ -921,6 +921,69 @@ describe("preparation journey: transfers handoff", () => {
   });
 });
 
+describe("preparation journey: TWAMM order id", () => {
+  // saltToId(sender, salt) read from the Ethereum Orders manager on 2026-12-10.
+  const ORDERS = "0x3325428adB409c239E88ca472F50b0efe00E98B4";
+  const SENDER = "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045";
+  const SALT = `0x${"11".repeat(32)}`;
+  const ON_CHAIN_ID =
+    "54643609592511127356137314784005165062481869695498080663768812834765322906260";
+  const ordersAbi = parseAbi([
+    "function mint(bytes32 salt) payable returns (uint256 id)",
+    "function increaseSellAmount(uint256 id,(address token0,address token1,bytes32 config) orderKey,uint128 amount,uint112 maxSaleRate) payable returns (uint112 saleRate)",
+    "function collectProceeds(uint256 id,(address token0,address token1,bytes32 config) orderKey) payable returns (uint128 proceeds)",
+  ]);
+  const decodeSteps = async (content: Json) => {
+    const response = await fetchArtifact(content.execution_plan_reference.url);
+    expect(response.status).toBe(200);
+    const plan = JSON.parse(await response.text());
+    return (plan.ordered_steps as Json[]).map((step) => ({
+      to: step.transaction.to as string,
+      ...decodeFunctionData({ abi: ordersAbi, data: step.transaction.data }),
+    }));
+  };
+
+  it("reports the id the manager mints, sells into it, and hands it to collection", async () => {
+    const upstream = mockUpstream(() => {
+      throw new Error("order preparation must not call an upstream");
+    });
+    const created = googleTextResult(
+      await callTool("/mcp", "prepare_twamm_order", {
+        chain_id: "1",
+        sender: SENDER,
+        sell_token: NATIVE,
+        buy_token: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+        pending_timestamp: "1000",
+        salt: SALT,
+        orders: [{ fee: "1", start_time: "1024", end_time: "2048", amount: "10000" }],
+      }),
+    );
+    expect(created.details).toMatchObject({
+      orders_manager: ORDERS,
+      token_id: ON_CHAIN_ID,
+    });
+    const [mint, sell] = await decodeSteps(created);
+    expect(mint).toMatchObject({ to: ORDERS, functionName: "mint", args: [SALT] });
+    expect(sell).toMatchObject({ to: ORDERS, functionName: "increaseSellAmount" });
+    expect(sell!.args![0]).toBe(BigInt(ON_CHAIN_ID));
+
+    const orderKey = sell!.args![1] as Json;
+    const collected = googleTextResult(
+      await callTool("/mcp", "prepare_twamm_order_collection", {
+        chain_id: "1",
+        sender: SENDER,
+        orders_address: ORDERS,
+        token_id: created.details.token_id,
+        order_keys: [orderKey],
+      }),
+    );
+    const [collect] = await decodeSteps(collected);
+    expect(collect).toMatchObject({ to: ORDERS, functionName: "collectProceeds" });
+    expect(collect!.args![0]).toBe(BigInt(ON_CHAIN_ID));
+    expect(upstream).not.toHaveBeenCalled();
+  });
+});
+
 describe("input errors name the argument and the fix", () => {
   const cases: [string, string, Json, string][] = [
     ["missing chain", "get_token", { address: NATIVE }, "chain_id is required"],
