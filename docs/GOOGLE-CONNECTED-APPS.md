@@ -62,7 +62,7 @@ eligibility. Do not switch accounts or enable activity recording implicitly.
 - Transport: Streamable HTTP; tested protocol: `2025-11-25`.
 - Authentication/scopes: none for this producer. No location/locale Tool Context
   signals requested. Never use Google location metadata as investor attestation.
-- Documentation: <https://docs.ekubo.org/products/mcp-server/>.
+- Documentation: <https://ekubo.org/docs/products/mcp-server/>.
 - Privacy policy, support URL, data-management help and approved brand asset:
   **not yet verified; do not submit placeholders**.
 - Registration URL/profile and frozen schema artifact: not finalized. Current

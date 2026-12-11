@@ -218,9 +218,9 @@ export default {
             openapi_url: `${url.origin}/openapi.json`,
             llms_txt_url: `${url.origin}/llms.txt`,
             documentation: {
-              mcp_server: "https://docs.ekubo.org/products/mcp-server/",
+              mcp_server: "https://ekubo.org/docs/products/mcp-server/",
               protocol_coverage_and_producers:
-                "https://docs.ekubo.org/wallet/protocols/",
+                "https://ekubo.org/docs/wallet/protocols/",
             },
             upstream_openapi: {
               data_api: "https://prod-api.ekubo.org/openapi.json",
@@ -369,7 +369,7 @@ export default {
               `${SERVER_DESCRIPTION} One endpoint per protocol is also served, each carrying only that protocol's tools: ${PROTOCOLS.map(
                 (protocol) => `${url.origin}${protocolMcpPath(protocol.slug)}`,
               ).join(", ")}.`,
-            documentationUrl: "https://docs.ekubo.org",
+            documentationUrl: "https://ekubo.org/docs/",
             transport: {
               type: "streamable-http",
               endpoint: `${url.origin}${ALL_PROTOCOLS_MCP_PATH}`,
@@ -740,8 +740,8 @@ Aggregated quote resource: ekubo://docs/quoter-api
 Execution plan resource: ekubo://docs/execution-plan
 LP position workflow resource: ekubo://docs/lp-position-workflow
 EVM contract directory: ekubo://contracts/evm
-Documentation: https://docs.ekubo.org/products/mcp-server/
-Protocol coverage and the wallet producer contract: https://docs.ekubo.org/wallet/protocols/
+Documentation: https://ekubo.org/docs/products/mcp-server/
+Protocol coverage and the wallet producer contract: https://ekubo.org/docs/wallet/protocols/
 Morpho skill: ekubo://skills/use-morpho (${origin}/skills/use-morpho/SKILL.md)
 Sky skill: ekubo://skills/use-sky (${origin}/skills/use-sky/SKILL.md)
 Lido skill: ekubo://skills/use-lido (${origin}/skills/use-lido/SKILL.md)
