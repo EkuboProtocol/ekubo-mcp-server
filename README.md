@@ -95,8 +95,8 @@ protocol-scoped paragraphs, so a single-protocol server never tells an agent to
 call a tool it does not serve.
 
 `/` and `/llms.txt` link the two public documentation pages:
-[the server](https://docs.ekubo.org/products/mcp-server/) and
-[protocol coverage and the wallet producer contract](https://docs.ekubo.org/wallet/protocols/).
+[the server](https://ekubo.org/docs/products/mcp-server/) and
+[protocol coverage and the wallet producer contract](https://ekubo.org/docs/wallet/protocols/).
 The latter is where a third party building its own wallet-compatible MCP server
 is sent, so keep it in sync when the protocol list or the handoff contract
 mirrored in `src/wallet-compatibility.ts` changes.

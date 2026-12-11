@@ -4,7 +4,7 @@
   "title": "Ekubo Protocol",
   "description": "Token and pool data, swap quotes, and unsigned transaction plans for Ekubo and other DeFi protocols.",
   "version": "0.54.0",
-  "websiteUrl": "https://docs.ekubo.org/products/mcp-server/",
+  "websiteUrl": "https://ekubo.org/docs/products/mcp-server/",
   "repository": {
     "url": "https://github.com/EkuboProtocol/ekubo-mcp-server",
     "source": "github"
