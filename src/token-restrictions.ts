@@ -47,7 +47,7 @@ export const JURISDICTION_POLICY_VERSION = policy.policy_version;
  * file.
  */
 export const JURISDICTION_POLICY_DIGEST =
-  "e1abeabb1e7f444b1b66ad68d6ba2d5b1df395cbe1e5b10aced3fa799a457de5";
+  "237217a92af04a9ffaa62b1b434c664249f385ed88bd432acd1113d3c6141446";
 
 export type AssetClassification =
   | "rhj_stock_token"
