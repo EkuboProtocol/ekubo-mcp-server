@@ -269,6 +269,17 @@
           ]
         },
         {
+          "address": "0x0ef754390ff70ee1f2326b3be86f3e51bd0e425c",
+          "symbol": "DKNG",
+          "provenance": [
+            {
+              "source": "issuer-registry",
+              "ref": "https://api.robinhood.com/rhj/assets sha256:63000db46cae94c1691e3f17580293677b2644567f00cf825cfe885f03e8fe93",
+              "observed_at": "2026-12-16T14:04:44Z"
+            }
+          ]
+        },
+        {
           "address": "0x0f17206447090e464c277571124dd2688e48aea9",
           "symbol": "QCOM",
           "provenance": [
@@ -1228,6 +1239,17 @@
           ]
         },
         {
+          "address": "0x4cb1967bf60deeb4be4d3274dc319958eff2f0aa",
+          "symbol": "HAS",
+          "provenance": [
+            {
+              "source": "issuer-registry",
+              "ref": "https://api.robinhood.com/rhj/assets sha256:63000db46cae94c1691e3f17580293677b2644567f00cf825cfe885f03e8fe93",
+              "observed_at": "2026-12-16T14:04:44Z"
+            }
+          ]
+        },
+        {
           "address": "0x4d21483a44bf67a86b77e3da301411880797d452",
           "symbol": "BA",
           "provenance": [
@@ -2086,6 +2108,17 @@
           ]
         },
         {
+          "address": "0x8b8daa9d27741528f567221ed724abb963d9ab26",
+          "symbol": "SONY",
+          "provenance": [
+            {
+              "source": "issuer-registry",
+              "ref": "https://api.robinhood.com/rhj/assets sha256:63000db46cae94c1691e3f17580293677b2644567f00cf825cfe885f03e8fe93",
+              "observed_at": "2026-12-16T14:04:44Z"
+            }
+          ]
+        },
+        {
           "address": "0x8cf07c5a878945185d327aaa6e33faa95f95e7bf",
           "symbol": "CELH",
           "provenance": [
@@ -2251,6 +2284,17 @@
               "source": "issuer-registry",
               "ref": "https://api.robinhood.com/rhj/assets sha256:ae51218019c2f7533f9a959f5c75d25b8461bfd5c288c277b1aa98277bc979ac",
               "observed_at": "2026-10-06T12:10:00Z"
+            }
+          ]
+        },
+        {
+          "address": "0x94e1c8e6009f4e4717388c02bed4c08f1fce7407",
+          "symbol": "SPOT",
+          "provenance": [
+            {
+              "source": "issuer-registry",
+              "ref": "https://api.robinhood.com/rhj/assets sha256:63000db46cae94c1691e3f17580293677b2644567f00cf825cfe885f03e8fe93",
+              "observed_at": "2026-12-16T14:04:44Z"
             }
           ]
         },
