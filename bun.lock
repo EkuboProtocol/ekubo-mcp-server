@@ -8,7 +8,7 @@
         "@ekubo/sdk": "0.0.10",
         "@ekubo/yul-router-sdk": "0.8.0",
         "@modelcontextprotocol/server": "2.4.0",
-        "@morpho-org/morpho-sdk": "10.0.2",
+        "@morpho-org/morpho-sdk": "10.11.0",
         "@uniswap/sdk-core": "7.22.0",
         "@uniswap/v3-sdk": "3.31.11",
         "@uniswap/v4-sdk": "2.4.7",
@@ -364,15 +364,15 @@
 
     "@modelcontextprotocol/server": ["@modelcontextprotocol/server@2.4.0", "", { "dependencies": { "@modelcontextprotocol/core": "2.4.0", "zod": "^4.2.0" } }, "sha512-rgR9yxSaAJ+bcsi/XroT/S2AfPiIWloXAnrdfYSCms9ivVju0ishu/wW0J21Ho6+ZOR1r7RyeRbjiRuF87ix5Q=="],
 
-    "@morpho-org/blue-sdk": ["@morpho-org/blue-sdk@8.4.0", "", { "dependencies": { "@noble/hashes": "^2.4.0" }, "peerDependencies": { "@morpho-org/morpho-ts": "^4.5.0-next.0", "viem": "^2.0.0" } }, "sha512-SCMySAuT5h9NGsNDbcf27N2JJuZKvjqqqmc48+eam1A67lsYF7SVYGibLa5aC533fcYZIC2XtWj96DVa9pVERA=="],
+    "@morpho-org/blue-sdk": ["@morpho-org/blue-sdk@8.8.0", "", { "dependencies": { "@noble/hashes": "^2.4.0" }, "peerDependencies": { "@morpho-org/morpho-ts": "^4.6.0-next.2", "viem": "^2.0.0" } }, "sha512-pXfjAIr6KMwh/CPXvBmoB8jWwyTbNQXgfjOjFxE/1P1sJ/Xxo0Zcs+yf/65JKXMAQxhvaHZ+Jn+Msgo2xgfeOQ=="],
 
-    "@morpho-org/blue-sdk-viem": ["@morpho-org/blue-sdk-viem@7.5.1", "", { "peerDependencies": { "@morpho-org/blue-sdk": "^8.1.0", "@morpho-org/morpho-ts": "^3.0.0 || ^4.0.0", "viem": "^2.0.0" } }, "sha512-2kj5dlIdpkpZnD2QHPC1DI5nLpXmp2uRuzvxHV/mpvgVZf4jrBUTniM3o8iEDrHK9VJbAN35/XbJJnD7cZijCg=="],
+    "@morpho-org/blue-sdk-viem": ["@morpho-org/blue-sdk-viem@7.10.0", "", { "peerDependencies": { "@morpho-org/blue-sdk": "^8.6.0-0", "@morpho-org/morpho-ts": "^4.6.0-0", "viem": "^2.0.0" } }, "sha512-6HE580QE9uWumqITTgr4fYoxribpwZKsXlsbkXFCiG4tyHpkGs6w9qxnJoS2AHSNTyTyVI7kzWA1n8dwypr4yg=="],
 
-    "@morpho-org/midnight-sdk": ["@morpho-org/midnight-sdk@2.7.0", "", { "peerDependencies": { "@morpho-org/morpho-ts": "^2.8.0 || ^3.0.0 || ^4.0.0", "viem": "^2.0.0" } }, "sha512-I6jwmTIy4SQyacG1qKBif+uAMwr/H2vFDNxxR9h3zp8oteKc71Z7y3WrG3OmTfnHvzjHE0/w9vj5reRkbEA14g=="],
+    "@morpho-org/midnight-sdk": ["@morpho-org/midnight-sdk@2.12.0", "", { "peerDependencies": { "@morpho-org/morpho-ts": "^4.6.0-0", "viem": "^2.0.0" } }, "sha512-MQb6edijVitAHYZOvie5n/ZFauiFgKWxsqA5Hu3PjHVM4eORo1ytr3OZK5dvP8qI7W9O4ZfM95n6xHMWJtT6IQ=="],
 
-    "@morpho-org/morpho-sdk": ["@morpho-org/morpho-sdk@10.0.2", "", { "dependencies": { "@morpho-org/blue-sdk": "^8.4.0", "@morpho-org/blue-sdk-viem": "^7.5.1", "@morpho-org/midnight-sdk": "^2.7.0", "@morpho-org/morpho-ts": "^4.5.0", "@noble/curves": "1.9.1" }, "peerDependencies": { "viem": "^2.0.0" } }, "sha512-qqM6itJA9ln/GkMRm4zT9aZZShukiUXGCm19d+gn2TeiXMWJEbbf0eVY/Ydzu+nYoS++PYx2J0a/5dlEjnipJQ=="],
+    "@morpho-org/morpho-sdk": ["@morpho-org/morpho-sdk@10.11.0", "", { "dependencies": { "@morpho-org/blue-sdk": "^8.7.0", "@morpho-org/blue-sdk-viem": "^7.9.0", "@morpho-org/midnight-sdk": "^2.11.1", "@morpho-org/morpho-ts": "^4.8.0", "@noble/curves": "1.9.1" }, "peerDependencies": { "viem": "^2.0.0" } }, "sha512-2WhI5xNvFvFM/5fVifHgkRMsde28/hV6F8Je9BpYmzgvAZrJQTXGUzAME8qsLVBfeAwxs00rpJFtPdIWHhtdWQ=="],
 
-    "@morpho-org/morpho-ts": ["@morpho-org/morpho-ts@4.5.0", "", { "dependencies": { "@noble/hashes": "^2.4.0" } }, "sha512-WOrum6A6ZdWn86Wi6xO3POFrjaAyKIpxhJPa/+05iQBSpbBVFpmmLYT22hx+3o3N/7G45efXq+KAou8VDZH+GQ=="],
+    "@morpho-org/morpho-ts": ["@morpho-org/morpho-ts@4.10.0", "", { "dependencies": { "@noble/hashes": "^2.4.0" } }, "sha512-m8Zo/NN8PK9vtuELVRPD2gGuLimgvhVDK3r1Jq5Pfwj4Ev6ww0r/+Wkruw6eF8330hivlHyMxCQx2pQ8oqe7Eg=="],
 
     "@napi-rs/wasm-runtime": ["@napi-rs/wasm-runtime@1.2.2", "", { "dependencies": { "@tybys/wasm-util": "^0.10.3" }, "peerDependencies": { "@emnapi/core": "^1.7.1 || ^2.0.0-alpha.3", "@emnapi/runtime": "^1.7.1 || ^2.0.0-alpha.3" } }, "sha512-JfB4kuJQjaoHuCTseIINHtHWeJnvgEcxjwA5t/Y00ZgaOO1Crz3fjT/p8kT28zA/Caz7oiUMn3d6H2yOVCVwuw=="],
 
