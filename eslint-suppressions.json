@@ -64,11 +64,6 @@
       "count": 2
     }
   },
-  "src/yul-router.ts": {
-    "complexity": {
-      "count": 1
-    }
-  },
   "test/discovery.test.ts": {
     "complexity": {
       "count": 1

@@ -120,7 +120,7 @@ describe("contract resource provenance", () => {
         chainId,
         router: contractAddressResource(
           chainId,
-          "0x03c8B90854b90AA22448b11e885F692972DA441C",
+          "0xaFD6eBC00c04c5162E86AB0A7EF3CA3e7cB08aa6",
         )?.name,
       }).toEqual({ chainId, router: "YulRouter" });
     }

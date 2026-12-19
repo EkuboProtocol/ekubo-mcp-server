@@ -14,6 +14,7 @@ import {
   type EvmQuoterQuote,
   type EvmQuoterQuoteType,
   prepareSwapFromQuote,
+  resolveQuotedExactInAmount,
 } from "./yul-router.js";
 import {
   chainSupports,
@@ -1017,7 +1018,9 @@ async function quoteEkubo(
     sourceUrl: url,
     raw: quote,
     providerQuoteId: null,
-    amountIn: exactOutput ? -calculated : requested,
+    amountIn: exactOutput
+      ? -calculated
+      : resolveQuotedExactInAmount(quote, requested),
     amountOut: exactOutput ? requested : calculated,
     minimumAmountOut: null,
     maximumAmountIn: null,

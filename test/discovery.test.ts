@@ -819,7 +819,7 @@ describe("Worker discovery", () => {
       expect.objectContaining({
         name: "YulRouter",
         abi_resource_uri:
-          "ekubo://contracts/evm/4663/0x03c8B90854b90AA22448b11e885F692972DA441C",
+          "ekubo://contracts/evm/4663/0xaFD6eBC00c04c5162E86AB0A7EF3CA3e7cB08aa6",
       }),
     );
 

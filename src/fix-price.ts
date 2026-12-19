@@ -4,7 +4,7 @@ import {
   YUL_ROUTER_ABI,
   YUL_ROUTER_ADDRESS,
   type Hop,
-} from "@ekubo/yul-router-sdk";
+} from "./yul-router.js";
 import {
   encodeFunctionData,
   getAddress,

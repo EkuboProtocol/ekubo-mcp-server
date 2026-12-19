@@ -1,7 +1,7 @@
 import { fakeArtifactStore } from "./fake-r2.js";
 import { afterEach, describe, expect, it, setSystemTime } from "bun:test";
 import { fixedSqrtRatioToFloat } from "@ekubo/sdk";
-import { YUL_ROUTER_ADDRESS } from "@ekubo/yul-router-sdk";
+import { YUL_ROUTER_ADDRESS } from "../src/yul-router.js";
 import {
   decodeFunctionData,
   erc20Abi,
