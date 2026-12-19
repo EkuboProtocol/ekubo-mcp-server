@@ -128,7 +128,10 @@
       "simple": { "limit": 20, "period": 60 }
     }
   ],
+  // Tool usage telemetry lives in MCP_TOOL_ANALYTICS above; 2% Worker log
+  // sampling keeps Observability ingestion under ~0.5 GB/month.
   "observability": {
-    "enabled": true
+    "enabled": true,
+    "head_sampling_rate": 0.02
   }
 }
