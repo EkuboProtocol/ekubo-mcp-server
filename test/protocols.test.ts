@@ -219,6 +219,7 @@ describe("Ekubo core and advanced endpoints", () => {
     "prepare_manual_pool_boost",
     "prepare_revenue_buybacks",
     "prepare_approval_revocations",
+    "get_twamm_orders_by_owner",
     "prepare_twamm_order",
     "prepare_twamm_order_collection",
     "prepare_twamm_order_stop",
@@ -234,6 +235,7 @@ describe("Ekubo core and advanced endpoints", () => {
     for (const tool of [
       "get_quotes_with_plans",
       "get_token",
+      "get_pair_ohlc",
       "get_positions_by_owner",
       "prepare_lp_position_deposit",
       "prepare_lp_position_withdraw",

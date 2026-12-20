@@ -1,6 +1,7 @@
 #!/bin/sh
 # Small-model acceptance run for the live /mcp/ekubo catalog, using the Cloud
-# Wallet harness (cloud-wallet scripts/mcp-acceptance.ts). The Cloud Wallet
+# Wallet harness (cloud-wallet scripts/mcp-acceptance.ts). DCA order lookup
+# needs the advanced endpoint. The Cloud Wallet
 # catalog is added because handoff scenarios end in wallet tools, and the Curve
 # and Merkl catalogs because the Curve scenarios must pick between them.
 # CLOUD_WALLET_DIR: a cloud-wallet checkout with dependencies installed
@@ -14,6 +15,7 @@ cloud_wallet=${CLOUD_WALLET_DIR:-$here/../cloud-wallet}
 origin=${MCP_ORIGIN:-https://mcp.ekubo.org}
 exec npm --prefix "$cloud_wallet" run --silent test:mcp-acceptance -- \
   --catalog "${MCP_URL:-$origin/mcp/ekubo}" \
+  --catalog "$origin/mcp/ekubo-advanced" \
   --catalog "$origin/mcp/curve" \
   --catalog "$origin/mcp/merkl" \
   --catalog cloud-wallet \

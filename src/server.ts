@@ -8,6 +8,8 @@ import { uniswapTools, uniswapCatalog } from "./uniswap/tools.js";
 import { safeTools, safeCatalog } from "./safe.js";
 import { limitOrderTools, limitOrderCatalog, limitOrderOutputs } from "./limit-order-tools.js";
 import { curveTools, curveCatalog } from "./curve-tools.js";
+import { getPairOhlc } from "./pair-ohlc.js";
+import { getTwammOrdersByOwner } from "./twamm-history.js";
 import { xIdentityHandlers, xIdentityTools } from "./x-identity.js";
 import {
   createMoonPayBuyLink,
@@ -429,6 +431,25 @@ const encodedPoolKeySchema = catalogSummary(
   "PoolKey {token0, token1, config}: token addresses (zero = native), bytes32 config",
 );
 
+const getPairOhlcSchema = z.strictObject({
+  chain_id: chainId,
+  base_token: tokenAddressSchema,
+  quote_token: tokenAddressSchema,
+  interval_seconds: z.number().int().min(60).max(2_592_000).optional(),
+  start: z.number().int().nonnegative().max(999_999_999_999).optional(),
+  end: z.number().int().positive().max(999_999_999_999).optional(),
+  page_size: z.number().int().min(1).max(120).optional(),
+});
+
+const getTwammOrdersByOwnerSchema = z.strictObject({
+  chain_id: chainId,
+  owner: address,
+  state: z.enum(["opened", "closed"]).optional(),
+  page: z.number().int().min(1).max(2_147_483_647).optional(),
+  page_size: z.number().int().min(1).max(50).optional(),
+  split_offset: z.number().int().nonnegative().optional(),
+});
+
 export const getPositionsByOwnerSchema = z.object({
   owner: address,
   chain_id: chainId.optional(),
@@ -830,12 +851,17 @@ export const prepareTwammOrderSchema = z.object({
     ),
 });
 
+const twammKeySchema = catalogSummary(
+  encodedPoolKeySchema,
+  "OrderKey {token0, token1, config} from get_twamm_orders_by_owner",
+);
+
 export const prepareTwammOrderCollectionSchema = z.object({
   chain_id: chainId,
   sender: address,
   orders_address: address,
   token_id: uintLikeString,
-  order_keys: z.array(encodedPoolKeySchema).min(1).max(100),
+  order_keys: z.array(twammKeySchema).min(1).max(100),
 });
 
 export const prepareTwammOrderStopSchema = z.object({
@@ -847,7 +873,7 @@ export const prepareTwammOrderStopSchema = z.object({
   orders: z
     .array(
       z.object({
-        order_key: encodedPoolKeySchema,
+        order_key: twammKeySchema,
         end_time: uintString,
         sale_rate: uintString,
       }),
@@ -1520,6 +1546,15 @@ const rampOutputSchemas: Record<string, z.ZodType | undefined> = {
 const namedOutputSchemas: Record<string, z.ZodType | undefined> = {
   ...informationalOutputSchemas,
   ...limitOrderOutputs,
+  get_pair_ohlc: z.looseObject({
+    candles: z.array(z.looseObject({ start: z.number().int(), close: z.string() })),
+    next_end: z.number().int().nullable(),
+  }),
+  get_twamm_orders_by_owner: z.looseObject({
+    orders: z.array(z.looseObject({ token_id: z.string() })),
+    pagination: z.looseObject({ next_page: z.number().int().nullable(), next_split_offset: z.number().int().nullable() }),
+    current_state_reads: chainReadBundleListSchema,
+  }),
   ...rampOutputSchemas,
   // Curve's pool and position reads share Ekubo's current_state_query shape.
   get_curve_pool: currentStateQueryOutputSchema,
@@ -1568,6 +1603,13 @@ export const publicToolCatalog = [
     description:
       "Report whether an executed LayerZero or LI.FI transfer has been delivered; its origin receipt alone does not mean the user has the funds. Poll every 15 to 30 seconds while settled is false (it draws on the quote budget). UNKNOWN or NOT_FOUND right after submission usually means not yet indexed. For LI.FI, read substatus: REFUNDED and PARTIAL report as status DONE. Across transfers are not tracked here.",
     inputSchema: z.toJSONSchema(getValueTransferStatusSchema),
+  },
+  {
+    name: "get_pair_ohlc",
+    title: "Get an Ekubo pair price chart",
+    description:
+      "OHLC prices in raw quote per base unit, volume in base units and display values with current multipliers. Unix seconds, default 60 hourly buckets through now. At most 30 days. Use next_end as exclusive end for older bars.",
+    inputSchema: z.toJSONSchema(getPairOhlcSchema),
   },
   {
     name: "get_positions_by_owner",
@@ -1675,24 +1717,31 @@ export const publicToolCatalog = [
     inputSchema: z.toJSONSchema(prepareFixPoolPriceSchema),
   },
   {
+    name: "get_twamm_orders_by_owner",
+    title: "List Ekubo DCA and TWAMM orders",
+    description:
+      "DCA history defaults to all states, page 1, 10 NFTs, split_offset 0. Follow pagination.next_split_offset on this page, then next_page at offset 0. Verify ownership and amounts via wallet_batch_eth_call before prepare_twamm_order_collection or prepare_twamm_order_stop.",
+    inputSchema: z.toJSONSchema(getTwammOrdersByOwnerSchema),
+  },
+  {
     name: "prepare_twamm_order",
     title: "Prepare a TWAMM or DCA order",
     description:
-      "Prepare one or more TWAMM order splits with approvals and native value as one atomic batch. details.token_id is the order's id before anything is sent: keep it, because prepare_twamm_order_collection and prepare_twamm_order_stop are keyed by it and orders are not enumerable by owner. Start and end times must be multiples of 256 seconds near the present, widening in powers of 16 further out.",
+      "Prepare one or more TWAMM order splits with approvals and native value as one atomic batch. Keep details.token_id for collection or stop, or recover it with get_twamm_orders_by_owner. Start and end times must be multiples of 256 seconds near the present, widening in powers of 16 further out.",
     inputSchema: z.toJSONSchema(prepareTwammOrderSchema),
   },
   {
     name: "prepare_twamm_order_collection",
     title: "Prepare TWAMM proceeds collection",
     description:
-      "Prepare collection of every selected order key through the exact current or legacy Orders manager, as one atomic batch of decodable steps, with pending owner validation.",
+      "Collect the selected DCA order keys through their original manager as one atomic batch with pending owner validation.",
     inputSchema: z.toJSONSchema(prepareTwammOrderCollectionSchema),
   },
   {
     name: "prepare_twamm_order_stop",
     title: "Prepare stopping a TWAMM order",
     description:
-      "Prepare the interface's complete stop flow: collect every selected order and decrease every still-active sale rate in one atomic batch of decodable steps.",
+      "Collect and stop selected active DCA sales atomically. Use pending wallet sale_rate (Q32) and block timestamp in Unix seconds.",
     inputSchema: z.toJSONSchema(prepareTwammOrderStopSchema),
   },
   {
@@ -2435,6 +2484,18 @@ export function createEkuboServer(
       }),
   );
 
+  registerCatalogTool("get_pair_ohlc", getPairOhlcSchema, (input) =>
+    getPairOhlc(env, {
+      chainId: canonicalChainId(input.chain_id),
+      baseToken: input.base_token,
+      quoteToken: input.quote_token,
+      intervalSeconds: input.interval_seconds,
+      start: input.start,
+      end: input.end,
+      pageSize: input.page_size,
+    }),
+  );
+
   server.registerTool(
     catalogEntry("get_positions_by_owner").name,
     {
@@ -2775,6 +2836,17 @@ export function createEkuboServer(
               blockHash: input.quote_result.block_hash as Hex | undefined,
             },
       swapDeadlineMinutes: input.swap_deadline_minutes,
+    }),
+  );
+
+  registerCatalogTool("get_twamm_orders_by_owner", getTwammOrdersByOwnerSchema, (input) =>
+    getTwammOrdersByOwner(env, {
+      chainId: canonicalChainId(input.chain_id),
+      owner: input.owner,
+      state: input.state,
+      page: input.page,
+      pageSize: input.page_size,
+      splitOffset: input.split_offset,
     }),
   );
 

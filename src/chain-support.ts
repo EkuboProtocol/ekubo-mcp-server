@@ -1,3 +1,10 @@
+// The interface's supported EVM mainnets for historical data. Wallet support
+// and individual protocol deployment lists are checked independently.
+export const EVM_HISTORY_CHAINS: ReadonlySet<string> = new Set([
+  "1", "10", "56", "100", "130", "137", "143", "480", "4663", "8453",
+  "42161", "57073", "99901",
+]);
+
 /**
  * Integrations that do not cover every chain Ekubo is deployed on.
  *
