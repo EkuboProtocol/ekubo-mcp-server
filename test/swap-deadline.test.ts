@@ -10,7 +10,7 @@ import {
 import { swapDeadline } from "../src/swap-deadline.js";
 import { type EvmQuoterQuote, prepareSwapFromQuote } from "../src/yul-router.js";
 
-const ROUTER = "0x03c8B90854b90AA22448b11e885F692972DA441C";
+const ROUTER = "0xaFD6eBC00c04c5162E86AB0A7EF3CA3e7cB08aa6";
 const NOW_MS = 1_800_000_000_500;
 const NOW_SECONDS = 1_800_000_000;
 

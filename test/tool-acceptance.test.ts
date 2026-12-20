@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { decodeFunctionData, encodeFunctionData, erc20Abi, keccak256, parseAbi, stringToHex } from "viem";
-import { encodeRoutes, YUL_ROUTER_ADDRESS } from "@ekubo/yul-router-sdk";
+import { encodeRoutes, YUL_ROUTER_ADDRESS } from "../src/yul-router.js";
 import worker from "../src/index.js";
 import { derivePoolId } from "../src/pools.js";
 import { ARTIFACT_TTL_SECONDS } from "../src/artifact-store.js";

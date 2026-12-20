@@ -1,4 +1,4 @@
-import { YUL_ROUTER_ABI, YUL_ROUTER_ADDRESS } from "@ekubo/yul-router-sdk";
+import { YUL_ROUTER_ABI, YUL_ROUTER_ADDRESS } from "./yul-router.js";
 import { type Abi as ViemAbi, type Address, getAddress } from "viem";
 import generated from "./contracts.generated.json";
 
@@ -60,10 +60,17 @@ const YUL_ROUTER_CHAIN_IDS = new Set([
   "42161",
   "57073",
   "99901",
-  "84532",
+  "1301",
+  "4801",
+  "6343",
   "46630",
+  "80002",
+  "84532",
   "421614",
+  "560048",
+  "763373",
   "11155111",
+  "11155420",
 ]);
 
 // evm-contracts v3.2.0 rebuilt the managers with a newer Solidity compiler,

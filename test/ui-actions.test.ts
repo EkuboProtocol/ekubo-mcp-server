@@ -768,7 +768,7 @@ describe("EVM interface action preparation", () => {
     expect(planStepKinds(execute)).toEqual(["approval", "execution"]);
     expect(planTransactions(execute)).toHaveLength(2);
     const route = planTransactions(execute)[1];
-    expect(route.to).toBe("0x03c8B90854b90AA22448b11e885F692972DA441C");
+    expect(route.to).toBe("0xaFD6eBC00c04c5162E86AB0A7EF3CA3e7cB08aa6");
     expect(hexToNumber(sliceHex(route.data, 0, 1))).toBe(2);
     expect(hexToNumber(sliceHex(route.data, 58, 62))).toBe(
       Math.floor(preparedAt / 1_000) + 1_800,
