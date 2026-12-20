@@ -47,6 +47,7 @@ const EKUBO_TOOLS = [
   "prepare_limit_order_fill",
   "prepare_limit_order_cancel",
   "prepare_limit_order_collection",
+  "get_pair_ohlc",
   "get_positions_by_owner",
   "get_pool",
   "get_pool_liquidity",
@@ -68,6 +69,7 @@ const EKUBO_ADVANCED_TOOLS = [
   "derive_pool_id",
   "decode_pool_config",
   "prepare_fix_pool_price",
+  "get_twamm_orders_by_owner",
   "prepare_twamm_order",
   "prepare_twamm_order_collection",
   "prepare_twamm_order_stop",
@@ -87,7 +89,7 @@ export const PROTOCOLS: readonly ProtocolDescriptor[] = [
     slug: "ekubo",
     title: "Ekubo Protocol",
     description:
-      "Ekubo swaps and bridges, limit orders, tokens, pools, LP positions, transfers, and rewards",
+      "Ekubo swaps and bridges, limit orders, tokens, price charts, pools, LP positions, transfers, and rewards",
     skill: null,
     tools: EKUBO_TOOLS,
   },
@@ -95,7 +97,7 @@ export const PROTOCOLS: readonly ProtocolDescriptor[] = [
     slug: "ekubo-advanced",
     title: "Ekubo Protocol advanced",
     description:
-      "Ekubo auctions, TWAMM orders, pool initialization and price fixes, oracle capacity, manual boosts, revenue buybacks, approval revocations, and pool-key enumeration",
+      "Ekubo auctions, DCA and TWAMM orders, pool initialization and price fixes, oracle capacity, manual boosts, revenue buybacks, approval revocations, and pool-key enumeration",
     skill: null,
     tools: EKUBO_ADVANCED_TOOLS,
   },

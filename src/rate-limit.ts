@@ -104,6 +104,8 @@ const TOOL_COST: Record<string, number> = {
   export_tokens: 4,
   get_position: 3,
   list_limit_orders: 3,
+  get_twamm_orders_by_owner: 3,
+  get_pair_ohlc: 2,
   get_limit_order_book: 2,
   get_limit_order: 2,
   quote_limit_order_fill: 2,

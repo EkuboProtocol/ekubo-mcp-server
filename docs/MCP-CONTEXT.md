@@ -46,7 +46,16 @@ budget only with a reason the extra tokens buy. The bundled tools budget grew
 from 139,500 to 142,500 characters for nine limit order tools. Keeping the
 order key, both sides of the quote and all four decoded fields in the schemas
 lets clients distinguish an immediate fill from a resting order and preserve
-the original minimum. The Ekubo and combined endpoint budgets are unchanged. One such raise: every non-Safe
+the original minimum. The core and combined endpoint budgets stayed unchanged.
+
+The history tools raise the bundled budget from 142,500 to 144,500 characters
+and the advanced budget from 20,000 to 20,500. The chart needs the base and
+quote orientation, Unix time bounds and a backward cursor. DCA history needs
+separate cursors for NFTs and splits, since a single NFT can exceed the
+100 keys accepted by collection or stop. Its wallet reference and original
+manager keep the next action tied to the indexed order.
+
+Every non-Safe
 instructions budget grew by 550 characters (about 115 tokens) for the opening
 scope sentence, after agents read the handoff rules as a ban on the user's own
 cast/sncast work outside this server. Restrictive rules in this text are scoped

@@ -63,10 +63,10 @@ per-protocol endpoint.
 `/mcp` remains the endpoint for the bundled catalog. Safe clients must add `/mcp/safe`.
 
 Ekubo itself is split in two. `/mcp/ekubo` carries the core tools most
-sessions use: tokens, quotes and swaps, limit orders, pools, LP positions and deposits,
+sessions use: tokens, pair charts, quotes and swaps, limit orders, pools, LP positions and deposits,
 withdrawals and claims, liquidity opportunities, transfers, wrap/unwrap,
 and rewards. `/mcp/ekubo-advanced` carries the rarely used
-operator tools: auctions, TWAMM orders, pool initialization and price fixes,
+operator tools: auctions, DCA history and TWAMM actions, pool initialization and price fixes,
 oracle capacity, manual boosts, revenue buybacks, approval revocations, and
 pool-key enumeration and derivation. Each one's
 instructions name the other, so an agent that needs a tool from the other half
@@ -235,6 +235,42 @@ support. All amounts are decimal strings in raw token base units. Use
 
 Pass each reference unchanged to the wallet. Each preparation is one
 separately simulated and authorized step. The server never signs or submits.
+
+### Pair price history
+
+On `/mcp/ekubo`, call `get_pair_ohlc` with `chain_id`, `base_token` and
+`quote_token`. Each candle gives raw quote units per raw base unit at API
+precision, exact volume strings and a separate `display` using token decimals
+and current cached multipliers. Use the quote tools for execution prices.
+
+The default window covers 60 hourly buckets through now. Set `interval_seconds`
+and `page_size` for up to 120 buckets or 30 days per page. The server rounds
+Unix timestamps outward to bucket boundaries. The current bucket may be
+partial. Pass `next_end` as the exclusive `end` to move backward. Empty
+buckets are omitted.
+
+### DCA order history and management
+
+On `/mcp/ekubo-advanced`, use `get_twamm_orders_by_owner` with `chain_id`
+and `owner`. Omit `state` to see all orders or use `opened` or `closed`.
+Page 1 defaults to 10 NFTs. Each response includes up to 100 splits.
+Follow `pagination.next_split_offset` as `split_offset` on the same page
+before following `next_page` with the offset reset to zero. State covers the
+whole NFT, including splits on other pages.
+
+Pass the `read_calls_reference` in `current_state_reads` unchanged to
+`wallet_batch_eth_call`. Match results by `owner_call_id` and `state_call_id`.
+Check ownership before acting. For a collection, send the NFT's
+`orders_address`, `token_id` and selected `order_key` values as `order_keys`
+to `prepare_twamm_order_collection`. For `prepare_twamm_order_stop`, pair each
+key and `end_time` with the fresh pending Q32 sale rate and use the same
+block's Unix timestamp. The indexed rate can be stale.
+
+New DCA orders use V3. Existing orders keep their issuing manager. The tools
+use the same compact key for both generations and expand it into the original
+sell and buy order for Ethereum V2. When stopping a V2 order, check the net
+refund in simulation. The V2 pool deducts a fee rounded up to whole base
+units of the sell token.
 
 ### Aave V3
 
@@ -411,7 +447,7 @@ The remaining EVM interface transaction paths also have first-class tools:
 - TWAMM/DCA creation, collection, stop, and virtual-order execution;
 - auction creation, completion/graduation initialization, and creator proceeds;
 - manual boosts, oracle capacity, and ERC-20 revocations;
-- incentive rewards, Recovery Fund claims, and revenue buyback maintenance.
+- incentive rewards and revenue buyback maintenance.
 
 Each `prepare_*` result supplies the exact ordered transaction list. The
 wallet validates, signs, and submits it; it does not encode calls, select

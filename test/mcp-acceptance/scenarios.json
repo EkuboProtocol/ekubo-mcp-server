@@ -1,5 +1,21 @@
 [
   {
+    "id": "dca-open-orders",
+    "user": "Find my open Ekubo DCA orders on Base for 0x1111111111111111111111111111111111111111. I don't know the NFT ids. Just show the orders.",
+    "expect": {
+      "tool": "get_twamm_orders_by_owner",
+      "args_match": { "chain_id": "8453", "owner": "0x1111111111111111111111111111111111111111", "state": "opened" }
+    }
+  },
+  {
+    "id": "pair-price-chart",
+    "user": "Show the last 24 hourly candlesticks for native ETH (0x0000000000000000000000000000000000000000) in USDC (0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48) on Ekubo Ethereum. Use the pair's price history, no swaps.",
+    "expect": {
+      "tool": "get_pair_ohlc",
+      "args_match": { "chain_id": "1", "page_size": 24 }
+    }
+  },
+  {
     "id": "price-limit-order-by-minimum",
     "user": "Price a new Ekubo limit order on Base selling 1000000000000000000 base units of native ETH for at least 3000000000 base units of USDC (0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913). Show me the exact book level and proceeds if fully filled. No wallet action.",
     "expect": {

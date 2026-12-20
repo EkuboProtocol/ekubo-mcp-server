@@ -78,6 +78,16 @@ async function fetchArtifact(url: string) {
   return worker.fetch(new Request(url), env, context);
 }
 
+async function artifact(ref: Json, type: "read_calls" | "execution_plan") {
+  expect(ref).toMatchObject({ kind: "artifact_reference", artifact_type: type, integrity: { algorithm: "keccak256" } });
+  const response = await fetchArtifact(ref.url);
+  expect(response.status).toBe(200);
+  const body = await response.text();
+  expect(new TextEncoder().encode(body).length).toBe(ref.bytes);
+  expect(keccak256(stringToHex(body))).toBe(ref.integrity.value);
+  return JSON.parse(body);
+}
+
 describe("factual guidance contracts", () => {
   it("allows alternate routing and optional checks without weakening handoff", async () => {
     const initialized = await rpc("/mcp", "initialize", {
@@ -1312,16 +1322,6 @@ describe("Ekubo EVM limit orders at the wallet boundary", () => {
     "prepare_limit_order", "prepare_limit_order_fill", "prepare_limit_order_cancel", "prepare_limit_order_collection",
   ];
 
-  async function artifact(ref: Json, type: "read_calls" | "execution_plan") {
-    expect(ref).toMatchObject({ kind: "artifact_reference", artifact_type: type, integrity: { algorithm: "keccak256" } });
-    const response = await fetchArtifact(ref.url);
-    expect(response.status).toBe(200);
-    const body = await response.text();
-    expect(new TextEncoder().encode(body).length).toBe(ref.bytes);
-    expect(keccak256(stringToHex(body))).toBe(ref.integrity.value);
-    return JSON.parse(body);
-  }
-
   async function success(name: string, args: Json) {
     const result = await callTool(path, name, args);
     expect(result.isError, result.content[0]?.text).not.toBe(true);
@@ -1504,5 +1504,234 @@ describe("Ekubo EVM limit orders at the wallet boundary", () => {
   it("retains the Elysium wallet support notice", async () => {
     const result = await success("prepare_limit_order", { ...place, chain_id: "99901" });
     expect(result.wallet_support).toMatchObject([{ chain_id: "99901", cloud_wallet_supported: false }]);
+  });
+});
+
+describe("Ekubo price and DCA history at the MCP boundary", () => {
+  const chart = "get_pair_ohlc";
+  const history = "get_twamm_orders_by_owner";
+  const core = "/mcp/ekubo";
+  const advanced = "/mcp/ekubo-advanced";
+  const combined = "/mcp?protocols=ekubo+ekubo-advanced";
+  const start = 1_728_000_000;
+  const pair = { chain_id: "0x2105", base_token: NATIVE, quote_token: USDC_BASE };
+  const holder = { owner: OWNER, chain_id: "1" };
+  const managers = [
+    ["v2", "0xae1430e3e089794beacba260657fcd0f0967c18a"],
+    ["v3", "0x3325428adb409c239e88ca472f50b0efe00e98b4"],
+  ] as const;
+  const tokens = [
+    { chain_id: "0x2105", address: "0x0", decimals: 18 },
+    { chain_id: "0x2105", address: USDC_BASE, decimals: 6, multiplier: "0.5" },
+  ];
+  const part = {
+    key: { sell_token: OWNER, buy_token: "0x0", fee: "0x1", start_time: start, end_time: start + 2048 },
+    sale_rate: "21", total_amount_sold: "9007199254740993", total_proceeds_withdrawn: null,
+    last_collect_proceeds: null, amount_sold_checkpoint: "0", amount_sold_checkpoint_time: start,
+  };
+
+  async function success(path: string, name: string, args: Json) {
+    const result = await callTool(path, name, args);
+    expect(result.isError, result.content[0]?.text).not.toBe(true);
+    return googleTextResult(result);
+  }
+
+  it("keeps charts in core and DCA history with the advanced DCA actions", async () => {
+    for (const path of [core, advanced, combined, "/mcp"]) {
+      const tools = await listTools(path);
+      for (const [name, hidden] of [[chart, advanced], [history, core]]) {
+        const tool = tools.find((entry) => entry.name === name);
+        if (path === hidden) {
+          expect(tool).toBeUndefined();
+          continue;
+        }
+        if (!tool) throw new Error(`Missing ${name} on ${path}`);
+        expect(tool.annotations?.readOnlyHint).toBe(true);
+        expect(tool.inputSchema.required).toEqual(name === chart
+          ? ["chain_id", "base_token", "quote_token"] : ["chain_id", "owner"]);
+        expect(tool.inputSchema.properties.page_size.maximum).toBe(name === chart ? 120 : 50);
+        expect(tool.outputSchema?.type).toBe("object");
+      }
+    }
+  });
+
+  it("paginates scaled pair prices back to an empty bucket and keeps exact raw volume", async () => {
+    mockUpstream((input, init) => {
+      const url = new URL(input);
+      if (url.pathname === "/tokens/batch") return Response.json(tokens);
+      expect(url.pathname).toBe(`/price/8453/${NATIVE}/${USDC_BASE}/ohlc`);
+      expect(init?.redirect).toBe("manual");
+      const from = Number(url.searchParams.get("start"));
+      const end = Number(url.searchParams.get("end"));
+      return Response.json({
+        start: from * 1000, end: end * 1000, interval: 3600, timestamp: end * 1000,
+        base_token: "0x0", quote_token: USDC_BASE,
+        data: from === start ? [] : [{
+          start: new Date(from * 1000).toISOString(),
+          open: 2e-9, high: 3e-9, low: 1e-9, close: 2.5e-9,
+          volume_base: "1000000000000000001", volume_quote: "5000000000", swap_count: 8,
+        }],
+      });
+    });
+    const args = { ...pair, page_size: 1, start, end: start + 7200 };
+    const latest = await success(core, chart, args);
+    expect(latest).toMatchObject({
+      chain_id: "8453", start: start + 3600, end: args.end, next_end: start + 3600,
+      candles: [{
+        close: "0.0000000025", volume_base: "1000000000000000001",
+        display: { close: "1250", volume_base: "1.000000000000000001", volume_quote: "2500" },
+      }],
+    });
+    expect(await success(combined, chart, { ...args, end: latest.next_end }))
+      .toMatchObject({ start, end: latest.next_end, candles: [], next_end: null });
+  });
+
+  it("hands the original contract and key from each DCA page to pending reads, collection and stop", async () => {
+    mockUpstream((input, init) => {
+      const url = new URL(input);
+      expect(url.pathname).toBe(`/twap/orders/${OWNER}`);
+      expect(init?.redirect).toBe("manual");
+      const page = Number(url.searchParams.get("page"));
+      expect(Object.fromEntries(url.searchParams)).toEqual({
+        page: String(page), pageSize: "1", chainId: "1", state: "opened",
+      });
+      return Response.json({
+        orders: [{ chain_id: "0x1", nft_address: managers[page - 1][1], token_id: UINT256_MAX, orders: [part] }],
+        pagination: { page, pageSize: 1, totalItems: 2, totalPages: 2 },
+      });
+    });
+    let page: number | null = 1;
+    for (const [version, address] of managers) {
+      const result = await success(advanced, history, { ...holder, state: "opened", page_size: 1, page });
+      page = result.pagination.next_page;
+      expect(page).toBe(version === "v2" ? 2 : null);
+      const [order] = result.orders;
+      expect(order).toMatchObject({ manager_version: version, state: "opened", token_id: UINT256_MAX });
+      expect(order.orders_address.toLowerCase()).toBe(address);
+      const [split] = order.orders;
+      expect(split).toMatchObject({ indexed_sale_rate: "21", total_amount_sold: part.total_amount_sold });
+      const reads = await artifact(result.current_state_reads[0].read_calls_reference, "read_calls");
+      expect(reads).toMatchObject({
+        chain_id: "1", block_parameter: "pending",
+        calls: [
+          { id: order.owner_call_id, to: order.orders_address, decode: { function_name: "ownerOf" } },
+          { id: split.state_call_id, to: order.orders_address, decode: { function_name: "executeVirtualOrdersAndGetCurrentOrderInfo" } },
+        ],
+      });
+      const args = { chain_id: "1", sender: OWNER, token_id: order.token_id, orders_address: order.orders_address };
+      const collect = await success(combined, "prepare_twamm_order_collection", { ...args, order_keys: [split.order_key] });
+      const collection = await artifact(collect.execution_plan_reference, "execution_plan");
+      expect(collection.ordered_steps).toHaveLength(1);
+      const stop = {
+        ...args, pending_timestamp: String(start + 256),
+        orders: [{ order_key: split.order_key, end_time: split.end_time, sale_rate: "17" }],
+      };
+      const prepared = await success(advanced, "prepare_twamm_order_stop", stop);
+      expect(prepared).toMatchObject({ wallet_validation_required: true, details: { manager_version: version } });
+      expect(collect.details.refund_note).toBeUndefined();
+      if (version === "v2") expect(prepared.details.refund_note).toContain("rounded up");
+      else expect(prepared.details.refund_note).toBeUndefined();
+      const ref = prepared.execution_plan_reference;
+      const plan = await artifact(ref, "execution_plan");
+      expect(plan.ordered_steps).toHaveLength(2);
+      expect(plan.ordered_steps[0].transaction).toEqual(collection.ordered_steps[0].transaction);
+      const tx = plan.ordered_steps[1].transaction;
+      expect(tx).toMatchObject({ from: OWNER, to: order.orders_address, value: "0" });
+      expect(tx.data.endsWith("11".padStart(64, "0"))).toBe(true);
+      const id = ref.url.split("/artifact/")[1];
+      store.entries.get(`artifact/${id}`)!.uploaded = new Date(Date.now() - (ARTIFACT_TTL_SECONDS + 1) * 1000);
+      expect((await fetchArtifact(ref.url)).status).toBe(404);
+      const fresh = await success(advanced, "prepare_twamm_order_stop", stop);
+      expect(fresh.plan_id).toBe(prepared.plan_id);
+      expect(fresh.execution_plan_reference.url).not.toBe(ref.url);
+      expect(await artifact(fresh.execution_plan_reference, "execution_plan")).toEqual(plan);
+    }
+  });
+
+  it("follows the split cursor before advancing the NFT page", async () => {
+    const orders = Array.from({ length: 101 }, (_, fee) => ({
+      ...part, key: { ...part.key, fee: String(fee) },
+    }));
+    mockUpstream(() => Response.json({
+      orders: [{ chain_id: "0x1", nft_address: managers[1][1], token_id: "1", orders }],
+      pagination: { page: 1, pageSize: 1, totalItems: 2, totalPages: 2 },
+    }));
+    const args = { ...holder, page_size: 1 };
+    const result = await success(advanced, history, args);
+    expect(result.pagination).toMatchObject({ next_page: null, next_split_offset: 100 });
+    expect(result.orders[0].orders).toHaveLength(100);
+    const next = await success(advanced, history, { ...args, split_offset: result.pagination.next_split_offset });
+    expect(next.pagination).toMatchObject({ next_page: 2, next_split_offset: null });
+    expect(next.orders[0].orders).toHaveLength(1);
+    expect(next.orders[0].orders[0].fee).toBe("0");
+    const reads = await artifact(next.current_state_reads[0].read_calls_reference, "read_calls");
+    expect(reads.calls).toHaveLength(2);
+    expect(reads.calls[1].id).toBe(next.orders[0].orders[0].state_call_id);
+  });
+
+  it("returns empty history without an artifact for a later page", async () => {
+    mockUpstream(() => Response.json({
+      orders: [], pagination: { page: 7, pageSize: 50, totalItems: 0, totalPages: 0 },
+    }));
+    const result = await success("/mcp", history, { ...holder, page: 7, page_size: 50 });
+    expect(result).toMatchObject({ state: "all", orders: [], pagination: { next_page: null }, current_state_reads: [] });
+  });
+
+  it("rejects invalid fields, unsupported chains and unavailable deployments locally", async () => {
+    const upstream = mockUpstream(() => { throw new Error("Unexpected request"); });
+    const cases: [string, Json, string][] = [
+      [chart, { base_token: NATIVE, quote_token: USDC_BASE }, "chain_id"],
+      [chart, { ...pair, quote_token: NATIVE }, "quote_token"],
+      [chart, { ...pair, base_token: "bad" }, "base_token"],
+      [chart, { ...pair, chain_id: 11155111 }, "unsupported_chain"],
+      [chart, { ...pair, page_size: 121 }, "page_size"],
+      [chart, { ...pair, interval_seconds: 59 }, "interval_seconds"],
+      [chart, { ...pair, start, end: start }, "start"],
+      [history, { chain_id: "1" }, "owner"],
+      [history, { ...holder, owner: NATIVE }, "owner"],
+      [history, { ...holder, owner: "0x1" }, "owner"],
+      [history, { ...holder, chain_id: "11155111" }, "unsupported_chain"],
+      [history, { ...holder, state: "pending" }, "state"],
+      [history, { ...holder, page_size: 51 }, "page_size"],
+      [history, { ...holder, page: 0 }, "page"],
+      [history, { ...holder, split_offset: -1 }, "split_offset"],
+      ["prepare_twamm_order", {
+        chain_id: "12345", sender: OWNER, sell_token: NATIVE, buy_token: OWNER, pending_timestamp: "1000",
+        orders: [{ fee: "1", start_time: "1024", end_time: "2048", amount: "10000" }],
+      }, "unsupported_chain"],
+      ["prepare_twamm_order_collection", {
+        chain_id: "8453", sender: OWNER, token_id: "1", orders_address: managers[0][1],
+        order_keys: [{ token0: NATIVE, token1: OWNER, config: `0x${"00".repeat(31)}01` }],
+      }, "unsupported_orders_manager"],
+    ];
+    for (const [tool, args, field] of cases) {
+      const result = await callTool(combined, tool, args);
+      expect(result.isError, tool + " " + field).toBe(true);
+      expect(JSON.stringify(result)).toContain(field);
+      expect(result.structuredContent?.execution_plan_reference).toBeUndefined();
+    }
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it("does not follow history redirects or disclose failed API responses", async () => {
+    const failures: [() => Response, string][] = [
+      [() => Response.redirect("https://redirect.test/" + env.ZERO_X_API_KEY), "upstream_error"],
+      [() => new Response(env.ZERO_X_API_KEY, { status: 502 }), "upstream_error"],
+      [() => new Response(env.ZERO_X_API_KEY), "invalid_upstream_response"],
+      [() => Response.json({ unexpected: env.ZERO_X_API_KEY }), "invalid_upstream_response"],
+      [() => { throw new DOMException(env.ZERO_X_API_KEY, "TimeoutError"); }, "upstream_timeout"],
+    ];
+    for (const [handler, code] of failures) {
+      const upstream = mockUpstream((url) =>
+        new URL(url).pathname === "/tokens/batch" ? Response.json(tokens) : handler());
+      for (const [tool, args] of [[history, holder], [chart, pair]] as const) {
+        const result = await callTool(combined, tool, args);
+        expect(result.isError).toBe(true);
+        expect(googleTextResult(result).error.code).toBe(code);
+        expect(result.structuredContent?.error.message).toContain("Retry");
+        expect(JSON.stringify(result)).not.toContain(env.ZERO_X_API_KEY);
+      }
+      upstream.mockRestore();
+    }
   });
 });

@@ -1,5 +1,6 @@
 import {
   calculateEvmTwammMaxSaleRate,
+  decodeEvmTwammOrderConfig,
   encodeEvmTwammOrderConfig,
 } from "@ekubo/sdk";
 import {
@@ -17,7 +18,7 @@ import {
   readCallsBundle,
 } from "./abi-decode.js";
 import {
-  isOrdersV3Address,
+  contractChainResource,
   ORDERS_V3_ADDRESSES,
   ordersV3Address,
 } from "./contracts.js";
@@ -31,6 +32,41 @@ import {
 const NATIVE_TOKEN = getAddress("0x0000000000000000000000000000000000000000");
 const ORDERS_V2 = getAddress("0xae1430e3e089794beacba260657fcd0f0967c18a");
 const OLD_ORDERS_V3 = getAddress("0xfF6cF0Ca6d7a30a60539AcD4bB20B3df84EA0644");
+
+// The interface shares address constants between chains. Only Ethereum
+// has code at its V2 Orders address. Select V3 managers by actual deployment.
+export function twammManagers(chainId: string) {
+  const versions = new Map<Address, "v2" | "v3">();
+  if (chainId === "1") versions.set(ORDERS_V2, "v2");
+  const deployed = contractChainResource(chainId)?.contracts;
+  for (const address of [OLD_ORDERS_V3, ...ORDERS_V3_ADDRESSES]) {
+    if (deployed?.[address]) versions.set(address, "v3");
+  }
+  return versions;
+}
+
+function creationManager(chainId: string) {
+  const manager = ordersV3Address(chainId);
+  if (twammManagers(chainId).get(manager) !== "v3") {
+    throw new ServiceError(
+      "unsupported_chain",
+      "Choose a chain_id with a deployed V3 Orders manager before creating a DCA order.",
+    );
+  }
+  return manager;
+}
+
+function refundGuidance(version: "v2" | "v3", mode: "stop" | "collect") {
+  if (version !== "v2" || mode !== "stop") return {};
+  return {
+    refund_note: "V2 deducts the pool fee, rounded up in sell-token base units, from any unsold amount returned by a stop. Check the net refund in wallet simulation.",
+  };
+}
+
+const ORDERS_V2_ABI = parseAbi([
+  "function collectProceeds(uint256 id,(address sellToken,address buyToken,uint64 fee,uint256 startTime,uint256 endTime) orderKey) payable returns (uint128 proceeds)",
+  "function decreaseSaleRate(uint256 id,(address sellToken,address buyToken,uint64 fee,uint256 startTime,uint256 endTime) orderKey,uint112 saleRateDecrease) payable returns (uint112 refund)",
+]);
 
 const ORDERS_ABI = parseAbi([
   "function mint(bytes32 salt) payable returns (uint256 id)",
@@ -209,15 +245,11 @@ export function prepareTwammOrder(input: {
   if (input.salt !== undefined && !/^0x[0-9a-fA-F]{64}$/.test(input.salt)) {
     throw new ServiceError("invalid_salt", "salt must be a bytes32 value");
   }
-  // Every order is minted against a salt, including a single one. The salt-free
-  // `mint()` derives its own from prevrandao() and gas(), so the id it returns
-  // in a simulation is never the id that gets minted on chain -- and once the
-  // receipt is out of reach there is no way back to the order, because every
-  // downstream TWAMM tool is keyed by token_id and nothing here enumerates
-  // orders by owner. `mintAndIncreaseSellAmount` only exists in the salt-free
-  // form, so a deterministic id costs one extra call.
+  // Pin the ID before simulation so collection and stop can refer to it
+  // even before the owner index catches up. A salt-free mint derives its ID
+  // from prevrandao() and gas(), which can change between calls.
   const salt = input.salt ?? defaultOrderSalt(sender, input.chainId, parsedOrders);
-  const ordersManager = ordersV3Address(input.chainId);
+  const ordersManager = creationManager(input.chainId);
   const tokenId = orderTokenId(sender, salt, input.chainId, ordersManager);
   // The native value each call carries when the sell token is the native one.
   // A multicall let one msg.value cover every inner call; as separate steps
@@ -292,7 +324,7 @@ export function prepareTwammOrder(input: {
       orders_manager: ordersManager,
       token_id: tokenId.toString(),
       token_id_is_deterministic:
-        "This is saltToId(sender, salt) and is the id that will be minted. Keep it: prepare_twamm_order_collection and prepare_twamm_order_stop are keyed by it, and nothing in this catalog enumerates orders by owner.",
+        "This is saltToId(sender, salt). Keep it for collection and stop. After indexing, get_twamm_orders_by_owner can also recover the order keys.",
       total_sell_amount: totalAmount.toString(),
       native_value: nativeValue.toString(),
       complete_atomic_manager_multicall: calls.length > 1,
@@ -325,6 +357,31 @@ export function prepareTwammOrderStop(input: {
   return prepareExistingOrderAction({ ...input, mode: "stop" });
 }
 
+type OrderKey = ReturnType<typeof normalizeOrderKey>;
+
+// Both tools accept the same compact order_key returned by owner history.
+// Only the V2 ABI expands the packed config and takes tokens in sell/buy order.
+function v2OrderKey(key: OrderKey) {
+  const { fee, startTime, endTime, isSellingToken1 } = decodeEvmTwammOrderConfig(key.config);
+  return {
+    sellToken: isSellingToken1 ? key.token1 : key.token0,
+    buyToken: isSellingToken1 ? key.token0 : key.token1,
+    fee, startTime, endTime,
+  };
+}
+
+function collectOrder(version: "v2" | "v3", tokenId: bigint, key: OrderKey): Hex {
+  return version === "v2"
+    ? encodeFunctionData({ abi: ORDERS_V2_ABI, functionName: "collectProceeds", args: [tokenId, v2OrderKey(key)] })
+    : encodeFunctionData({ abi: ORDERS_ABI, functionName: "collectProceeds", args: [tokenId, key] });
+}
+
+function decreaseOrder(version: "v2" | "v3", tokenId: bigint, key: OrderKey, rate: bigint): Hex {
+  return version === "v2"
+    ? encodeFunctionData({ abi: ORDERS_V2_ABI, functionName: "decreaseSaleRate", args: [tokenId, v2OrderKey(key), rate] })
+    : encodeFunctionData({ abi: ORDERS_ABI, functionName: "decreaseSaleRate", args: [tokenId, key, rate] });
+}
+
 function prepareExistingOrderAction(
   input:
     | {
@@ -351,13 +408,11 @@ function prepareExistingOrderAction(
 ) {
   const sender = getAddress(input.sender);
   const ordersAddress = getAddress(input.ordersAddress);
-  if (
-    ![ORDERS_V2, OLD_ORDERS_V3].includes(ordersAddress) &&
-    !isOrdersV3Address(ordersAddress)
-  ) {
+  const version = twammManagers(input.chainId).get(ordersAddress);
+  if (!version) {
     throw new ServiceError(
       "unsupported_orders_manager",
-      "orders_address is not a manager used by the current EVM interface",
+      "No matching orders_address on this chain_id. Use get_twamm_orders_by_owner to find the deployed manager.",
     );
   }
   const tokenId = unsigned(input.tokenId, 256, "token_id");
@@ -375,13 +430,10 @@ function prepareExistingOrderAction(
     ...order,
     orderKey: normalizeOrderKey(order.orderKey, `orders[${index}].order_key`),
   }));
-  const calls: Hex[] = orders.map(({ orderKey }) =>
-    encodeFunctionData({
-      abi: ORDERS_ABI,
-      functionName: "collectProceeds",
-      args: [tokenId, orderKey],
-    }),
-  );
+  const calls = orders.map(({ orderKey }) => collectOrder(version, tokenId, orderKey));
+  if (new Set(calls).size !== calls.length) {
+    throw new ServiceError("invalid_orders", "Provide each order_key only once.");
+  }
   if (input.mode === "stop") {
     const pendingTimestamp = unsigned(
       input.pendingTimestamp,
@@ -395,15 +447,12 @@ function prepareExistingOrderAction(
         112,
         `orders[${index}].sale_rate`,
       );
-      if (endTime <= pendingTimestamp || saleRate === 0n) return;
       const orderKey = orders[index].orderKey;
-      calls.push(
-        encodeFunctionData({
-          abi: ORDERS_ABI,
-          functionName: "decreaseSaleRate",
-          args: [tokenId, orderKey, saleRate],
-        }),
-      );
+      if (endTime !== decodeEvmTwammOrderConfig(orderKey.config).endTime) {
+        throw new ServiceError("invalid_order_time", `orders[${index}].end_time must match the order_key from get_twamm_orders_by_owner.`);
+      }
+      if (endTime <= pendingTimestamp || saleRate === 0n) return;
+      calls.push(decreaseOrder(version, tokenId, orderKey, saleRate));
     });
   }
   const transactions = calls.map((call) =>
@@ -435,7 +484,8 @@ function prepareExistingOrderAction(
     })),
     atomicBatchRequired: transactions.length > 1,
     details: {
-      manager_version: ordersAddress === ORDERS_V2 ? "v2" : "v3",
+      manager_version: version,
+      ...refundGuidance(version, input.mode),
       collects_every_order_first: true,
       decreases_only_pending_nonzero_sale_rates: input.mode === "stop",
     },
@@ -478,7 +528,11 @@ function normalizeOrderKey(
       `${label} config must be bytes32`,
     );
   }
-  return { token0, token1, config: input.config } as const;
+  const config = decodeEvmTwammOrderConfig(input.config);
+  if (config.startTime >= config.endTime || encodeEvmTwammOrderConfig(config) !== input.config.toLowerCase()) {
+    throw new ServiceError("invalid_order_key", `${label} must contain a canonical TWAMM config from get_twamm_orders_by_owner.`);
+  }
+  return { token0, token1, config: input.config.toLowerCase() as Hex } as const;
 }
 
 function serializeOrder(order: {

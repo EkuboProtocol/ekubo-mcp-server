@@ -47,6 +47,7 @@ const expectedTools = [
   "get_tokens",
   "get_quotes_with_plans",
   "get_value_transfer_status",
+  "get_pair_ohlc",
   "get_positions_by_owner",
   "get_pool",
   "get_pool_liquidity",
@@ -62,6 +63,7 @@ const expectedTools = [
   "prepare_transfers",
   "prepare_lp_position_transfer",
   "prepare_fix_pool_price",
+  "get_twamm_orders_by_owner",
   "prepare_twamm_order",
   "prepare_twamm_order_collection",
   "prepare_twamm_order_stop",
@@ -309,6 +311,26 @@ const unfilteredTokensCall = await mcpRequest(8, "tools/call", {
 assert(
   (unfilteredTokensCall.result?.structuredContent?.tokens ?? []).length > 0,
   "list_tokens requires arguments it should default",
+);
+
+const chart = await mcpRequest(9, "tools/call", {
+  name: "get_pair_ohlc",
+  arguments: {
+    chain_id: "1", base_token: "0x0000000000000000000000000000000000000000",
+    quote_token: "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48", page_size: 1,
+  },
+}, "/mcp/ekubo");
+assert(
+  Array.isArray(chart.result?.structuredContent?.candles),
+  "get_pair_ohlc could not read pair prices and token metadata",
+);
+const history = await mcpRequest(10, "tools/call", {
+  name: "get_twamm_orders_by_owner",
+  arguments: { chain_id: "1", owner: "0x1111111111111111111111111111111111111111", page_size: 1 },
+}, "/mcp/ekubo-advanced");
+assert(
+  Array.isArray(history.result?.structuredContent?.orders),
+  "get_twamm_orders_by_owner could not read the DCA index",
 );
 
 const card = await getJson("/.well-known/mcp.json");

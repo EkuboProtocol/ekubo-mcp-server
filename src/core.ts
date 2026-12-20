@@ -488,12 +488,12 @@ export const DEFAULT_TOKEN_MULTIPLIER = "1";
 
 /** How agents turn raw token amounts and prices into share units. */
 export const TOKEN_MULTIPLIER_NOTE =
-  "Amount ÷ 10^decimals is in raw-token units and usd_price is per raw token. multiplier (exact decimal string, default \"1\") is the display scale, e.g. shares after a stock split or dividend: share units = raw-token units × multiplier; per-share price = usd_price ÷ multiplier. It is cached display metadata and this server never applies it, so before acting on a share price read uiMultiplier(), newUIMultiplier() and effectiveAt() on the token yourself (18-decimal values; newUIMultiplier applies from effectiveAt).";
+  "Amount ÷ 10^decimals is in raw-token units and usd_price is per raw token. multiplier (exact decimal string, default \"1\") is the display scale, e.g. shares after a stock split or dividend: share units = raw-token units × multiplier; per-share price = usd_price ÷ multiplier. Only chart display fields apply this cached multiplier. Before acting on a share price read uiMultiplier(), newUIMultiplier() and effectiveAt() on the token yourself (18-decimal values; newUIMultiplier applies from effectiveAt).";
 
 /**
  * Pass the API's `multiplier` through unchanged and fill the documented
- * default when an upstream token object omits it. The server never applies it:
- * amounts and prices stay per raw token.
+ * default when an upstream token object omits it. Token amounts and prices
+ * stay raw. The chart separately labels its display values.
  */
 function withTokenMultiplier<T>(token: T): T {
   if (!isRecord(token) || (token.multiplier !== undefined && token.multiplier !== null)) {

@@ -308,7 +308,7 @@ describe("EVM interface action preparation", () => {
       pendingTimestamp: "1100",
       orders: [
         {
-          orderKey: poolKey,
+          orderKey: { ...poolKey, config: numberToHex((1024n << 64n) | 2000n, { size: 32 }) },
           endTime: "2000",
           saleRate: "30",
         },
