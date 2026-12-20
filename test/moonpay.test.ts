@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { createHmac } from "node:crypto";
-import { fakeArtifactStore } from "./fake-r2.js";
+import { fakeArtifactStore } from "./fake-d1.js";
 import worker from "../src/index.js";
 import { parseProtocolFacet } from "../src/protocols.js";
 import { LINK_SECRET, owner, withProof } from "./onramp-helpers.js";

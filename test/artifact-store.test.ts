@@ -1,7 +1,9 @@
-import { fakeArtifactStore } from "./fake-r2.js";
-import { describe, expect, it } from "bun:test";
+import { fakeArtifactStore } from "./fake-d1.js";
+import { afterEach, describe, expect, it, setSystemTime, spyOn } from "bun:test";
+import { randomBytes } from "node:crypto";
 import { keccak256, stringToHex } from "viem";
 import type { Env } from "../src/core.js";
+import { MAX_RAW_BYTES, MAX_STORED_BYTES, pruneOldRows } from "../src/artifact-database.js";
 import {
   ARTIFACT_TTL_SECONDS,
   loadArtifact,
@@ -72,6 +74,7 @@ async function storedBody(env: Env, reference: ReferenceShape | undefined) {
 describe("artifact store", () => {
   it("replaces a top-level execution_plan with a fetchable reference envelope", async () => {
     const { env, store } = testEnv();
+    const prepare = spyOn(store, "prepare");
     const { value, replaced } = await referenceWalletArtifacts(env, ORIGIN, {
       action: "example",
       execution_plan: planFixture(),
@@ -92,19 +95,19 @@ describe("artifact store", () => {
 
     const id = reference.url.split("/artifact/")[1] ?? "";
     expect(reference.url).toBe(`${ORIGIN}/artifact/${id}`);
+    expect(prepare).toHaveBeenCalledTimes(1);
     const stored = (await loadArtifact(env, id)) ?? "";
+    expect(prepare).toHaveBeenCalledTimes(2);
     expect(stored).not.toBe("");
     expect(reference.integrity.algorithm).toBe("keccak256");
     expect(keccak256(stringToHex(stored))).toBe(reference.integrity.value);
     expect(reference.bytes).toBe(new TextEncoder().encode(stored).length);
     expect(JSON.parse(stored)).toEqual(planFixture());
-    expect(store.entries.has(`artifact/${id}`)).toBe(true);
-
-    const entry = store.entries.get(`artifact/${id}`)!;
-    entry.uploaded = new Date(
-      Date.now() - (ARTIFACT_TTL_SECONDS + 1) * 1000,
-    );
-    expect(await loadArtifact(env, id)).toBeNull();
+    expect(store.size).toBe(1);
+    const row = store.sqlite.query<{ k: string; body: string }, []>("SELECT k, body FROM artifacts").get()!;
+    expect(row.k).not.toContain(id);
+    expect(row.body).not.toContain(planFixture().sender);
+    expect(row.body).not.toContain("ordered_steps");
   });
 
   it("replaces read_calls with a reference bound to the exact bytes", async () => {
@@ -132,7 +135,7 @@ describe("artifact store", () => {
     expect(keccak256(stringToHex(stored))).toBe(reference.integrity.value);
     expect(reference.bytes).toBe(new TextEncoder().encode(stored).length);
     expect(JSON.parse(stored)).toEqual(readCallsFixture());
-    expect(store.entries.has(`artifact/${id}`)).toBe(true);
+    expect(store.size).toBe(1);
   });
 
   it("rewrites every nested quote candidate plan independently", async () => {
@@ -229,7 +232,7 @@ describe("artifact store", () => {
     );
     expect(replaced).toBe(0);
     expect(value).toEqual(input);
-    expect(store.entries.size).toBe(0);
+    expect(store.size).toBe(0);
   });
 
   it("leaves invalid read bundles inline and stores nothing", async () => {
@@ -264,8 +267,109 @@ describe("artifact store", () => {
     );
     expect(replaced).toBe(0);
     expect(value).toEqual(input);
-    expect(store.entries.size).toBe(0);
+    expect(store.size).toBe(0);
   });
+});
+
+describe("D1 artifact lifetime and integrity", () => {
+  afterEach(() => setSystemTime());
+
+  const issue = (env: Env, chainId = "1") =>
+    storeArtifact(env, ORIGIN, { artifactType: "execution_plan", body: planFixture(chainId) });
+  const idOf = (reference: ReferenceShape) => reference.url.slice(`${ORIGIN}/artifact/`.length);
+
+  it("gives identical bodies independent lifetimes and reuses only expired rows", async () => {
+    const { env, store } = testEnv();
+    const now = Date.now();
+    setSystemTime(now);
+    const first = await issue(env);
+    setSystemTime(now + 60_000);
+    const second = await issue(env);
+    expect(second.integrity).toEqual(first.integrity);
+    expect(second.url).not.toBe(first.url);
+    expect(store.size).toBe(2);
+
+    setSystemTime(now + ARTIFACT_TTL_SECONDS * 1000);
+    expect(await storedBody(env, first)).toEqual(planFixture());
+    const third = await issue(env, "8453");
+    expect(store.size).toBe(3);
+    setSystemTime(now + ARTIFACT_TTL_SECONDS * 1000 + 1);
+    const prepare = spyOn(store, "prepare");
+    expect(await loadArtifact(env, idOf(first))).toBeNull();
+    expect(prepare).not.toHaveBeenCalled();
+    const fourth = await issue(env, "10");
+    expect(store.size).toBe(3);
+    expect(await storedBody(env, second)).toEqual(planFixture());
+    expect(await storedBody(env, third)).toEqual(planFixture("8453"));
+    expect(await storedBody(env, fourth)).toEqual(planFixture("10"));
+  });
+
+  it("prunes idle expired rows in bounded batches without deleting a valid reference", async () => {
+    const { env, store } = testEnv();
+    const now = Date.now();
+    setSystemTime(now);
+    await Promise.all(Array.from({ length: 101 }, () => issue(env)));
+    setSystemTime(now + 1);
+    const live = await issue(env);
+    const boundary = now + ARTIFACT_TTL_SECONDS * 1000;
+    await pruneOldRows(store, boundary);
+    expect(store.size).toBe(102);
+    await pruneOldRows(store, boundary + 1);
+    expect(store.size).toBe(2);
+    await pruneOldRows(store, boundary + 1);
+    expect(store.size).toBe(1);
+    expect(await storedBody(env, live)).toEqual(planFixture());
+  });
+
+  it("rejects a changed URL, noncanonical encoding and a substituted ciphertext", async () => {
+    const { env, store } = testEnv();
+    const ref = await issue(env);
+    const id = idOf(ref);
+    const altered = id.slice(0, 12) + (id[12] === "A" ? "B" : "A") + id.slice(13);
+    expect(await loadArtifact(env, altered)).toBeNull();
+    // The last four base64url bits are padding. An alias would decode to the same bytes.
+    const noncanonical = id.slice(0, -1) + ({ A: "B", Q: "R", g: "h", w: "x" }[id.slice(-1)]);
+    expect(await loadArtifact(env, noncanonical)).toBeNull();
+    const { body } = store.sqlite.query<{ body: string }, []>("SELECT body FROM artifacts").get()!;
+    const other = await issue(env, "8453");
+    store.sqlite.query("UPDATE artifacts SET body = ?1").run(body);
+    await expect(loadArtifact(env, idOf(other))).rejects.toThrow();
+    expect(await storedBody(env, ref)).toEqual(planFixture());
+  });
+
+  it("issues no reference if SQLite does not confirm insertion", async () => {
+    const { env, store } = testEnv();
+    store.sqlite.exec("CREATE TRIGGER decline BEFORE INSERT ON artifacts BEGIN SELECT RAISE(IGNORE); END");
+    await expect(issue(env)).rejects.toMatchObject({ code: "artifact_store_unavailable" });
+    expect(store.size).toBe(0);
+  });
+
+  it("round-trips compressible Unicode JSON larger than the D1 row limit byte-for-byte", async () => {
+    const { env, store } = testEnv();
+    const body = { name: "プール✨".repeat(180_000), tokens: [] };
+    const ref = await storeArtifact(env, ORIGIN, { artifactType: "token_list", body });
+    expect(ref.bytes).toBeGreaterThan(2_000_000);
+    const row = store.sqlite.query<{ n: number }, []>("SELECT length(body) AS n FROM artifacts").get()!;
+    expect(row.n).toBeLessThanOrEqual(MAX_STORED_BYTES);
+    const text = await loadArtifact(env, idOf(ref));
+    expect(text).toBe(JSON.stringify(body));
+    expect(keccak256(stringToHex(text!))).toBe(ref.integrity.value);
+  });
+
+  for (const [description, name] of [
+    ["incompressible data beyond the D1 record budget", () => randomBytes(1_600_000).toString("base64")],
+    ["compressible data beyond the raw byte limit", () => "€".repeat(Math.ceil(MAX_RAW_BYTES / 3))],
+  ] as const) {
+    it(`rejects ${description} before writing`, async () => {
+      const { env, store } = testEnv();
+      const prepare = spyOn(store, "prepare");
+      const body = { name: name(), tokens: [] };
+      await expect(storeArtifact(env, ORIGIN, { artifactType: "token_list", body }))
+        .rejects.toMatchObject({ code: "artifact_too_large" });
+      expect(prepare).not.toHaveBeenCalled();
+      expect(store.size).toBe(0);
+    });
+  }
 });
 
 describe("token list artifacts", () => {

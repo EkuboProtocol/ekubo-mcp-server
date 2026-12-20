@@ -1,4 +1,4 @@
-import { fakeArtifactStore } from "./fake-r2.js";
+import { fakeArtifactStore } from "./fake-d1.js";
 import { afterEach, describe, expect, it, setSystemTime } from "bun:test";
 import { hexToNumber, numberToHex, sliceHex, type Abi } from "viem";
 import {

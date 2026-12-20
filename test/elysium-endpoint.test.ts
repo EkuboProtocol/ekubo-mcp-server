@@ -1,6 +1,6 @@
 import { describe, expect, it, spyOn } from "bun:test";
 import worker from "../src/index.js";
-import { fakeArtifactStore } from "./fake-r2.js";
+import { fakeArtifactStore } from "./fake-d1.js";
 
 // Elysium has the Ekubo core protocol, API, quoter and Yul swap router, but
 // not Across or Cloud Wallet. These calls go through the MCP boundary so
@@ -166,10 +166,10 @@ describe("Elysium (99901) over the MCP endpoint", () => {
         execution_unavailable: null,
       });
       expect(quotes[0]!.execution).not.toBeNull();
-      const plans = [...env.ARTIFACT_STORE.entries.values()].map(
-        (entry) => entry.value,
-      );
-      expect(plans.some((plan) => plan.includes(YUL_ROUTER))).toBe(true);
+      const execution = quotes[0]!.execution as { execution_plan_reference: { url: string } };
+      const plan = await worker.fetch(new Request(execution.execution_plan_reference.url), env, context);
+      expect(plan.status).toBe(200);
+      expect(await plan.text()).toContain(YUL_ROUTER);
       expect(result.structuredContent).toMatchObject({
         wallet_support: [{ chain_id: ELYSIUM, cloud_wallet_supported: false }],
       });

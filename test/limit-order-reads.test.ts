@@ -17,7 +17,7 @@ import {
   listLimitOrders,
 } from "../src/limit-order-reads.js";
 import { MIN_LIMIT_ORDER_LEVEL, MAX_LIMIT_ORDER_LEVEL } from "../src/yul-router.js";
-import { fakeArtifactStore } from "./fake-r2.js";
+import { fakeArtifactStore } from "./fake-d1.js";
 
 const env = {
   ARTIFACT_STORE: fakeArtifactStore(),

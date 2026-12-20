@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, setSystemTime, spyOn } fro
 import { decodeFunctionData, getAddress, keccak256, parseAbi, stringToHex } from "viem";
 import worker from "../src/index.js";
 import { ARTIFACT_TTL_SECONDS } from "../src/artifact-store.js";
-import { fakeArtifactStore } from "./fake-r2.js";
+import { fakeArtifactStore } from "./fake-d1.js";
 import bigListing from "./fixtures/curve-pools-big.json";
 import allExtra from "./fixtures/curve-pools-all-extra.json";
 import baseApys from "./fixtures/curve-base-apys.json";
@@ -182,17 +182,12 @@ async function quoteCalls(result: Json) {
   return new Map<string, Json>(bundle.calls.map((entry: Json) => [entry.id, entry]));
 }
 
-/** Stored execution plans; read bundles are stored too, so plans are told apart by their steps. */
-function storedPlans() {
-  return [...store.entries.values()].filter((entry) => entry.value.includes('"ordered_steps"')).length;
-}
-
 function decode(step: Json, abi: readonly unknown[]) {
   return { to: getAddress(step.transaction.to), ...decodeFunctionData({ abi: abi as never, data: step.transaction.data }) } as Json;
 }
 
 let fetchSpy: ReturnType<typeof spyOn> | undefined;
-beforeEach(() => store.entries.clear());
+beforeEach(() => store.clear());
 afterEach(() => {
   fetchSpy?.mockRestore();
   fetchSpy = undefined;
@@ -319,7 +314,7 @@ describe("prepare_curve_deposit", () => {
     const zeroed = await call("prepare_curve_deposit", { ...args, slippage_bps: 1_000, stake: true, quoted_lp_amount: "1", confirmation });
     expect(zeroed.structuredContent.error).toMatchObject({ code: "invalid_slippage", details: { argument: "slippage_bps" } });
     // Two plans, each with its validation read bundle; the refused call stored nothing.
-    expect(store.entries.size).toBe(4);
+    expect(store.size).toBe(4);
   });
 
   it("encodes a twocrypto-ng deposit with the fixed two-coin array", async () => {
@@ -351,14 +346,14 @@ describe("prepare_curve_deposit", () => {
     expect(result.structuredContent.error).toMatchObject({ code: "invalid_amounts", details: { coins: [PYUSD, CRVUSD] } });
     const zero = await call("prepare_curve_deposit", { ...args, amounts: ["0", "0"] });
     expect(zero.structuredContent.error.code).toBe("invalid_amounts");
-    expect(store.entries.size).toBe(0);
+    expect(store.size).toBe(0);
   });
 
   it("refuses to stake into a pool with no gauge", async () => {
     fetchSpy = curveApi();
     const result = await call("prepare_curve_deposit", { ...args, pool: SMALL_POOL, stake: true });
     expect(result.structuredContent.error).toMatchObject({ code: "curve_pool_has_no_gauge", details: { pool: SMALL_POOL } });
-    expect(store.entries.size).toBe(0);
+    expect(store.size).toBe(0);
   });
 });
 
@@ -374,7 +369,7 @@ describe("prepare_curve_gauge_stake and prepare_curve_gauge_unstake", () => {
     expect(result.structuredContent.quote_query.checks).toContainEqual({ call_id: "factory_gauge", equals: PYUSD_GAUGE });
     expect(Object.keys(result.structuredContent.quote_query.resume.arguments)).toEqual(["results"]);
     expect(Object.keys(result.structuredContent.quote_query.resume.decoded_arguments)).toEqual(["confirmation"]);
-    expect(storedPlans()).toBe(0);
+    expect(store.size).toBe(1); // Only the initial read bundle.
   });
 
   it("stakes an exact LP amount with approval and cleanup", async () => {
@@ -500,7 +495,7 @@ describe("prepare_curve_withdraw", () => {
       const result = await call("prepare_curve_withdraw", { ...base, ...args });
       expect(result.structuredContent.error.code).toBe(code);
       expect(result.structuredContent.error.message.length).toBeGreaterThan(20);
-      expect(store.entries.size).toBe(0);
+      expect(store.size).toBe(0);
     });
   }
 });
@@ -539,7 +534,7 @@ describe("Curve preparation input and upstream errors", () => {
       expect(result.isError).toBe(true);
       expect(result.content[0].text).toContain(argument);
       expect(requested).toEqual([]);
-      expect(store.entries.size).toBe(0);
+      expect(store.size).toBe(0);
     });
   }
 
@@ -548,7 +543,7 @@ describe("Curve preparation input and upstream errors", () => {
       fetchSpy = curveApi();
       const result = await call(name, { ...valid[name], pool: THREE_POOL });
       expect(result.structuredContent.error).toMatchObject({ code: "unsupported_curve_pool_type", details: { pool: THREE_POOL } });
-      expect(store.entries.size).toBe(0);
+      expect(store.size).toBe(0);
     });
 
     it(`${name} reports a pool missing from Curve's API`, async () => {
@@ -565,7 +560,7 @@ describe("Curve preparation input and upstream errors", () => {
       });
       const result = await call(name, valid[name]!);
       expect(result.structuredContent.error).toMatchObject({ code: "upstream_timeout", details: { retryable: true } });
-      expect(store.entries.size).toBe(0);
+      expect(store.size).toBe(0);
     });
 
     it(`${name} reports a Curve API HTTP failure as upstream_error`, async () => {

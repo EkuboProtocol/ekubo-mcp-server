@@ -16,6 +16,7 @@ import {
 } from "viem";
 import {
   functionResultDecodePlan,
+  type ReadCall,
   readCallsBundle,
   sqrtRatioFloatSemanticCodec,
 } from "./abi-decode.js";
@@ -34,7 +35,10 @@ import {
   positionTokenIdentifiers,
 } from "./position-state.js";
 import { isRetiredLiquidityExtension } from "./retired-extensions.js";
-import { assertWalletBatchEthCallInput } from "./wallet-compatibility.js";
+import {
+  assertWalletBatchEthCallInput,
+  MAX_WALLET_ARTIFACT_BYTES,
+} from "./wallet-compatibility.js";
 
 export interface PoolKeyInput {
   token0: string;
@@ -151,6 +155,46 @@ export function derivePoolId(input: PoolKeyInput) {
   };
 }
 
+const MAX_CALLS_PER_BUNDLE = 128;
+
+// Only independent position reads may be partitioned. A TWAMM refresh and its
+// dependent reads must remain in the same Multicall3 simulation.
+function positionReadBundles(chainId: string, chainCalls: ReadCall[]) {
+  const { calls, ...header } = readCallsBundle({ chainId, calls: chainCalls });
+  const encoder = new TextEncoder();
+  const jsonBytes = (value: unknown) =>
+    encoder.encode(JSON.stringify(value)).byteLength;
+  const emptyBytes = jsonBytes({ ...header, calls: [] });
+  const groups: (typeof calls)[] = [];
+  let group: typeof calls = [];
+  let bytes = emptyBytes;
+  for (const call of calls) {
+    const size = jsonBytes(call);
+    if (emptyBytes + size > MAX_WALLET_ARTIFACT_BYTES) {
+      throw new ServiceError(
+        "artifact_too_large",
+        "A position read exceeds the wallet byte limit",
+      );
+    }
+    // Count the comma between adjacent calls in the stored JSON.
+    if (
+      group.length === MAX_CALLS_PER_BUNDLE ||
+      (group.length > 0 && bytes + 1 + size > MAX_WALLET_ARTIFACT_BYTES)
+    ) {
+      groups.push(group);
+      group = [];
+      bytes = emptyBytes;
+    }
+    bytes += size + (group.length ? 1 : 0);
+    group.push(call);
+  }
+  if (group.length) groups.push(group);
+  return groups.map((calls) => ({
+    chain_id: chainId,
+    read_calls: { ...header, calls },
+  }));
+}
+
 export async function getPositionsByOwner(
   env: Env,
   input: {
@@ -195,35 +239,15 @@ export async function getPositionsByOwner(
       buildPositionStateReadPlan(position, owner),
     ]),
   );
-  const callsByChain = new Map<
-    string,
-    { id: string; to: string; data: string; decode?: Record<string, unknown> }[]
-  >();
+  const callsByChain = new Map<string, ReadCall[]>();
   for (const plan of readPlans.values()) {
     if (plan.available !== true) continue;
     const chainCalls = callsByChain.get(plan.chain_id) ?? [];
     chainCalls.push(plan.state_call);
     callsByChain.set(plan.chain_id, chainCalls);
   }
-  const MAX_CALLS_PER_BUNDLE = 128;
   const currentStateReads = [...callsByChain.entries()].flatMap(
-    ([chainId, chainCalls]) => {
-      const chunks = [];
-      for (
-        let start = 0;
-        start < chainCalls.length;
-        start += MAX_CALLS_PER_BUNDLE
-      ) {
-        chunks.push({
-          chain_id: chainId,
-          read_calls: readCallsBundle({
-            chainId,
-            calls: chainCalls.slice(start, start + MAX_CALLS_PER_BUNDLE),
-          }),
-        });
-      }
-      return chunks;
-    },
+    ([chainId, chainCalls]) => positionReadBundles(chainId, chainCalls),
   );
   const positionSummary = (
     plan: ReturnType<typeof buildPositionStateReadPlan>,
@@ -311,7 +335,7 @@ function uniqueTokenIdentifiers(
 /**
  * Build the fresh on-chain pool-state read as an exact wallet_batch_eth_call
  * argument object. The registerTool wrapper's structural walk stores any
- * property named `read_calls` in KV and replaces it with a
+ * property named `read_calls` and replaces it with a
  * read_calls_reference, so the wallet fetches and executes the stored bundle
  * verbatim and the agent never reassembles calldata or ABIs.
  */

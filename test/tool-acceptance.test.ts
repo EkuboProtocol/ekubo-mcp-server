@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, spyOn } from "bun:test";
+import { afterEach, describe, expect, it, setSystemTime, spyOn } from "bun:test";
 import { decodeFunctionData, encodeFunctionData, erc20Abi, keccak256, parseAbi, stringToHex } from "viem";
 import { encodeRoutes, YUL_ROUTER_ABI, YUL_ROUTER_ADDRESS } from "../src/yul-router.js";
 import { LIMIT_ORDER_BOOK, LIMIT_ORDER_LENS, LIMIT_ORDER_MANAGER, LIMIT_ORDER_MANAGER_ABI } from "../src/limit-order-common.js";
@@ -6,7 +6,7 @@ import worker from "../src/index.js";
 import { derivePoolId } from "../src/pools.js";
 import { ARTIFACT_TTL_SECONDS } from "../src/artifact-store.js";
 import { PROTOCOLS, protocolMcpPath } from "../src/protocols.js";
-import { fakeArtifactStore } from "./fake-r2.js";
+import { fakeArtifactStore } from "./fake-d1.js";
 import zeroXIndicative from "./fixtures/zero-x-indicative-price.json";
 import { createHash } from "node:crypto";
 
@@ -72,6 +72,15 @@ async function callTool(path: string, name: string, args: Json) {
     content: { type: string; text: string }[];
     structuredContent?: Json;
   };
+}
+
+async function fetchExpiredArtifact(url: string) {
+  setSystemTime(Date.now() + (ARTIFACT_TTL_SECONDS + 1) * 1000);
+  try {
+    return await fetchArtifact(url);
+  } finally {
+    setSystemTime();
+  }
 }
 
 async function fetchArtifact(url: string) {
@@ -583,13 +592,28 @@ describe("absolute swap protection through MCP", () => {
     });
   }
 
+  it("returns no plan or reference when a quote cannot be committed", async () => {
+    upstream({ noMinimum: true });
+    const before = store.size;
+    store.sqlite.exec("CREATE TRIGGER decline BEFORE INSERT ON artifacts BEGIN SELECT RAISE(IGNORE); END");
+    try {
+      const result = await callTool("/mcp/ekubo", "get_quotes_with_plans", { ...args, max_output_loss: "265170" });
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent?.error).toMatchObject({
+        code: "artifact_store_unavailable", details: { retryable: true },
+      });
+      expect(JSON.stringify(result)).not.toMatch(/ordered_steps|execution_plan_reference|\/artifact\//);
+      expect(store.size).toBe(before);
+    } finally {
+      store.sqlite.exec("DROP TRIGGER decline");
+    }
+  });
+
   it("expires references and re-quotes changed state, without relaxing the budget", async () => {
     const fetcher = upstream();
     const first = await quote({ max_output_loss: "265170" });
     const ref = first.quotes[0].execution.execution_plan_reference;
-    const id = ref.url.split("/artifact/")[1];
-    store.entries.get(`artifact/${id}`)!.uploaded = new Date(Date.now() - (ARTIFACT_TTL_SECONDS + 1) * 1000);
-    expect((await fetchArtifact(ref.url)).status).toBe(404);
+    expect((await fetchExpiredArtifact(ref.url)).status).toBe(404);
     fetcher.mockRestore();
     upstream({ amountOut: output - 100n });
     const fresh = await quote({ max_output_loss: "265170" });
@@ -903,12 +927,7 @@ describe("preparation journey: transfers handoff", () => {
   it("expires a reference with recovery guidance, and re-running the tool recovers", async () => {
     const stale = googleTextResult(await callTool("/mcp/ekubo", "prepare_transfers", args));
     expect(stale.execution_plan_reference.instruction).toContain("404");
-    const id = stale.execution_plan_reference.url.split("/artifact/")[1];
-    store.entries.get(`artifact/${id}`)!.uploaded = new Date(
-      Date.now() - (ARTIFACT_TTL_SECONDS + 1) * 1000,
-    );
-
-    const expired = await fetchArtifact(stale.execution_plan_reference.url);
+    const expired = await fetchExpiredArtifact(stale.execution_plan_reference.url);
     expect(expired.status).toBe(404);
     const error = ((await expired.json()) as Json).error;
     expect(error.code).toBe("artifact_not_found_or_expired");
@@ -1226,7 +1245,7 @@ describe("retired HyperRouter tools are gone from every endpoint", () => {
         const upstream = mockUpstream(() => {
           throw new Error("a removed tool must not reach an upstream");
         });
-        const storedBefore = store.entries.size;
+        const storedBefore = store.size;
         for (const name of REMOVED) {
           const { status, body } = await rpc(path, "tools/call", { name, arguments: args });
           expect(status).toBe(200);
@@ -1236,7 +1255,7 @@ describe("retired HyperRouter tools are gone from every endpoint", () => {
           expect(JSON.stringify(body)).not.toContain("execution_plan");
         }
         expect(upstream).not.toHaveBeenCalled();
-        expect(store.entries.size).toBe(storedBefore);
+        expect(store.size).toBe(storedBefore);
       });
     }
   }
@@ -1397,9 +1416,7 @@ describe("Ekubo EVM limit orders at the wallet boundary", () => {
     const plan = await artifact(ref, "execution_plan");
     expect(plan.ordered_steps).toHaveLength(1);
     expect(plan.ordered_steps[0].transaction).toMatchObject({ from: OWNER, to: LIMIT_ORDER_MANAGER, value: "10000" });
-    const key = ref.url.split("/artifact/")[1];
-    store.entries.get(`artifact/${key}`)!.uploaded = new Date(Date.now() - (ARTIFACT_TTL_SECONDS + 1) * 1000);
-    expect((await fetchArtifact(ref.url)).status).toBe(404);
+    expect((await fetchExpiredArtifact(ref.url)).status).toBe(404);
     const fresh = await success("prepare_limit_order", place);
     expect(fresh.plan_id).toBe(result.plan_id);
     expect(fresh.execution_plan_reference.url).not.toBe(ref.url);

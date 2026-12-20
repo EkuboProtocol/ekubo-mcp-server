@@ -1,9 +1,9 @@
 import { describe, expect, it } from "bun:test";
 import { decodeFunctionData, encodeAbiParameters, parseAbi, keccak256, parseAbiParameters, stringToHex, concatHex, zeroAddress } from "viem";
 import { prepareSafeTransaction, safeTools, SAFE_ABI } from "../src/safe.js";
-import { referenceWalletArtifacts } from "../src/artifact-store.js";
+import { loadArtifact, referenceWalletArtifacts } from "../src/artifact-store.js";
 import type { Env } from "../src/core.js";
-import { fakeArtifactStore } from "./fake-r2.js";
+import { fakeArtifactStore } from "./fake-d1.js";
 
 const input = {
   chain_id: "1", safe: "0x1111111111111111111111111111111111111111", safe_version: "1.4.1" as const,
@@ -43,8 +43,7 @@ describe("Safe preparation", () => {
     expect(result.typed_data_signature_request).toBeUndefined();
     const ref = result.typed_data_signature_request_reference;
     expect(ref.artifact_type).toBe("typed_data_signature_request");
-    const stored = await env.ARTIFACT_STORE.get(new URL(ref.url).pathname.slice(1));
-    const text = await stored!.text();
+    const text = (await loadArtifact(env, new URL(ref.url).pathname.slice("/artifact/".length)))!;
     expect(ref.integrity.value).toBe(keccak256(stringToHex(text)));
     expect(ref.bytes).toBe(new TextEncoder().encode(text).length);
     const request = JSON.parse(text);

@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import worker from "../src/index.js";
 import { derivePoolId } from "../src/pools.js";
 import { PROTOCOLS, protocolMcpPath } from "../src/protocols.js";
-import { fakeArtifactStore } from "./fake-r2.js";
+import { fakeArtifactStore } from "./fake-d1.js";
 
 const origin = "https://mcp.ekubo.org";
 const store = fakeArtifactStore();
@@ -110,7 +110,7 @@ describe("STONX retirement at the Worker boundary", () => {
   for (const path of allMcpPaths) {
     it(`${path} neither advertises nor dispatches a retired tool`, async () => {
       const fetchMock = forbidUpstream();
-      const stored = store.entries.size;
+      const stored = store.size;
       const initialized = await rpc(path, "initialize", {
         protocolVersion: "2025-11-25", capabilities: {},
         clientInfo: { name: "stonx-retirement-test", version: "1" },
@@ -130,7 +130,7 @@ describe("STONX retirement at the Worker boundary", () => {
         }
       }
       expect(fetchMock).not.toHaveBeenCalled();
-      expect(store.entries.size).toBe(stored);
+      expect(store.size).toBe(stored);
     });
   }
 
@@ -297,7 +297,7 @@ describe("STONX retirement at the Worker boundary", () => {
 
   it("rejects canonical LP pool initialization and deposits before lookup or artifact creation", async () => {
     const fetchMock = forbidUpstream();
-    const stored = store.entries.size;
+    const stored = store.size;
     const { pool_key } = derivePoolId({
       token0: "0x0000000000000000000000000000000000000000", token1: recipient,
       extension, fee: "1", tickSpacing: 1,
@@ -316,12 +316,12 @@ describe("STONX retirement at the Worker boundary", () => {
       expect(body.result.structuredContent.error.message).toContain("pool_key.config");
     }
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(store.entries.size).toBe(stored);
+    expect(store.size).toBe(stored);
   });
 
   it("rejects canonical LP manager claims and transfers before lookup or artifact creation", async () => {
     const fetchMock = forbidUpstream();
-    const stored = store.entries.size;
+    const stored = store.size;
     const position = { positions_address: lpManager, token_id: "42" };
     const calls = [
       ["prepare_lp_position_earnings_claim", { sender: owner, ...position }],
@@ -336,7 +336,7 @@ describe("STONX retirement at the Worker boundary", () => {
       }
     }
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(store.entries.size).toBe(stored);
+    expect(store.size).toBe(stored);
   });
 
   it("prepares a principal-only withdrawal of a leftover Ve33 LP position", async () => {

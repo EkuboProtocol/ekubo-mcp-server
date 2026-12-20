@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { decodeFunctionData, parseAbi, type Hex } from "viem";
-import { fakeArtifactStore } from "./fake-r2.js";
+import { fakeArtifactStore } from "./fake-d1.js";
 import { planTransactions } from "./plan-helpers.js";
 import type { Env } from "../src/core.js";
 import { getRewardsClaimsByOwner, prepareRewardsClaim } from "../src/claims.js";

@@ -4,7 +4,7 @@ import worker from "../src/index.js";
 import { z } from "zod";
 import { catalogSummary, compactSchema, labelPatterns } from "../src/mcp-catalog.js";
 import { PROTOCOLS, protocolMcpPath } from "../src/protocols.js";
-import { fakeArtifactStore } from "./fake-r2.js";
+import { fakeArtifactStore } from "./fake-d1.js";
 
 
 const env = {

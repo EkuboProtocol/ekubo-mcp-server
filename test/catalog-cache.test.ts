@@ -8,7 +8,7 @@ import {
   prepareSwapSchema,
   toolOutputSchema,
 } from "../src/server.js";
-import { fakeArtifactStore } from "./fake-r2.js";
+import { fakeArtifactStore } from "./fake-d1.js";
 
 
 const unused = {

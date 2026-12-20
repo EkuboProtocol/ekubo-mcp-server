@@ -3,7 +3,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler, getMcpAuthContext } from "agents/mcp/server";
 import { z } from "zod";
 import worker from "../src/index.js";
-import { fakeArtifactStore } from "./fake-r2.js";
+import { fakeArtifactStore } from "./fake-d1.js";
 
 const versions = ["2025-03-26", "2025-11-25", "2026-07-28"];
 const verifiedContext = Symbol.for("cloudflare.workers-oauth-provider.verified-context.v1");

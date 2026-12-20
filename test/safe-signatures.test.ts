@@ -13,9 +13,9 @@ import safe150 from "@safe-global/safe-smart-account/build/artifacts/contracts/S
 import proxy150 from "@safe-global/safe-smart-account/build/artifacts/contracts/proxies/SafeProxy.sol/SafeProxy.json";
 import handler150 from "@safe-global/safe-smart-account/build/artifacts/contracts/handler/CompatibilityFallbackHandler.sol/CompatibilityFallbackHandler.json";
 import { prepareSafeTransaction, safeTools } from "../src/safe.js";
-import { referenceWalletArtifacts, type ArtifactReference } from "../src/artifact-store.js";
+import { loadArtifact, referenceWalletArtifacts, type ArtifactReference } from "../src/artifact-store.js";
 import type { Env } from "../src/core.js";
-import { fakeArtifactStore } from "./fake-r2.js";
+import { fakeArtifactStore } from "./fake-d1.js";
 
 const owner = new Wallet(`0x${"11".repeat(32)}`);
 const secondOwner = new Wallet(`0x${"22".repeat(32)}`);
@@ -85,11 +85,11 @@ function transaction() {
 }
 
 async function artifact(prepared: unknown) {
-  const store = fakeArtifactStore();
-  const { value } = await referenceWalletArtifacts({ ARTIFACT_STORE: store } as unknown as Env, "https://mcp.ekubo.org", prepared);
+  const env = { ARTIFACT_STORE: fakeArtifactStore() } as unknown as Env;
+  const { value } = await referenceWalletArtifacts(env, "https://mcp.ekubo.org", prepared);
   const reference = (value as { typed_data_signature_request_reference: ArtifactReference }).typed_data_signature_request_reference;
-  const stored = await store.get(new URL(reference.url).pathname.slice(1));
-  return { reference, body: await stored!.text() };
+  const body = (await loadArtifact(env, new URL(reference.url).pathname.slice("/artifact/".length)))!;
+  return { reference, body };
 }
 
 async function signArtifact(reference: ArtifactReference, body: string, wallet = owner) {
@@ -128,18 +128,18 @@ function prepare(name: string, input: unknown) {
 
 async function executionData(f: Fixture, tx: ReturnType<typeof transaction>, signatures: string) {
   const prepared = prepare("prepare_safe_execution", { ...f, sender: stranger.address, transaction: tx, signatures });
-  const store = fakeArtifactStore();
-  const { value } = await referenceWalletArtifacts({ ARTIFACT_STORE: store } as unknown as Env, "https://mcp.ekubo.org", prepared);
+  const env = { ARTIFACT_STORE: fakeArtifactStore() } as unknown as Env;
+  const { value } = await referenceWalletArtifacts(env, "https://mcp.ekubo.org", prepared);
   const readRef = (value as { read_calls_reference: ArtifactReference }).read_calls_reference;
-  const readObject = await store.get(new URL(readRef.url).pathname.slice(1));
-  const reads = JSON.parse(await readObject!.text()) as { from: string; calls: { to: string; data: string }[] };
+  const readObject = await loadArtifact(env, new URL(readRef.url).pathname.slice("/artifact/".length));
+  const reads = JSON.parse(readObject!) as { from: string; calls: { to: string; data: string }[] };
   expect(reads.from).toBe(stranger.address.toLowerCase());
   for (const read of reads.calls) {
     expect((await call(f.vm, read.to, read.data, reads.from)).execResult.exceptionError).toBeUndefined();
   }
   const ref = (value as { execution_plan_reference: ArtifactReference }).execution_plan_reference;
-  const stored = await store.get(new URL(ref.url).pathname.slice(1));
-  const plan = JSON.parse(await stored!.text()) as { ordered_steps: { transaction: { data: string } }[] };
+  const stored = await loadArtifact(env, new URL(ref.url).pathname.slice("/artifact/".length));
+  const plan = JSON.parse(stored!) as { ordered_steps: { transaction: { data: string } }[] };
   return plan.ordered_steps[0].transaction.data;
 }
 

@@ -1,6 +1,6 @@
 import { uniswapTools } from "../src/uniswap/tools.js";
-import { fakeArtifactStore } from "./fake-r2.js";
-import { describe, expect, it } from "bun:test";
+import { fakeArtifactStore } from "./fake-d1.js";
+import { describe, expect, it, setSystemTime } from "bun:test";
 import { keccak256, stringToHex } from "viem";
 import worker from "../src/index.js";
 import {
@@ -10,7 +10,7 @@ import {
   publicToolCatalog,
   listTokensSchema,
 } from "../src/server.js";
-import { storeArtifact } from "../src/artifact-store.js";
+import { ARTIFACT_TTL_SECONDS, storeArtifact } from "../src/artifact-store.js";
 import {
   MAX_BATCH_LENGTH,
   MAX_MCP_BODY_BYTES,
@@ -922,7 +922,7 @@ describe("Worker discovery", () => {
     });
     expect(reference.artifact_type).toBe("read_calls");
     expect(reference.url).toMatch(
-      /^https:\/\/mcp\.ekubo\.org\/artifact\/[0-9a-f-]{36}$/,
+      /^https:\/\/mcp\.ekubo\.org\/artifact\/v2_[A-Za-z0-9_-]{30}$/,
     );
 
     const fetched = await worker.fetch(
@@ -987,7 +987,61 @@ describe("Worker discovery", () => {
     );
     expect(badPath.status).toBe(404);
     const badPathBody = (await badPath.json()) as { error: { code: string } };
-    expect(badPathBody.error.code).toBe("route_not_found");
+    expect(badPathBody.error.code).toBe("artifact_not_found_or_expired");
+  });
+
+  it("sweeps expired rows in batches only after the 15-minute reuse window", async () => {
+    const store = fakeArtifactStore();
+    const bindings = { ...env, ARTIFACT_STORE: store };
+    const issue = () => storeArtifact(bindings, "https://mcp.ekubo.org", {
+      artifactType: "token_list", body: { name: "fixture", tokens: [] },
+    });
+    const start = Date.UTC(2026, 0, 1);
+    const run = async (minutesAfterExpiry: number) => {
+      const scheduledTime = start + ARTIFACT_TTL_SECONDS * 1000 + minutesAfterExpiry * 60_000;
+      setSystemTime(scheduledTime);
+      await worker.scheduled({ cron: "*/5 * * * *", scheduledTime, noRetry() {} }, bindings);
+    };
+    try {
+      setSystemTime(start);
+      const [old] = await Promise.all(Array.from({ length: 101 }, issue));
+      setSystemTime(start + 30 * 60_000);
+      const live = await issue();
+      await run(15);
+      expect(store.size).toBe(102);
+      expect((await worker.fetch(new Request(old.url), bindings, context)).status).toBe(404);
+      await run(20);
+      expect(store.size).toBe(1);
+      expect((await worker.fetch(new Request(live.url), bindings, context)).status).toBe(200);
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  it("returns a retryable 503 during D1 failures and serves the same URL after recovery", async () => {
+    const store = fakeArtifactStore();
+    const bindings = { ...env, ARTIFACT_STORE: store };
+    const ref = await storeArtifact(bindings, "https://mcp.ekubo.org", {
+      artifactType: "token_list", body: { name: "fixture", tokens: [] },
+    });
+    store.sqlite.exec("ALTER TABLE artifacts RENAME TO unavailable");
+    for (const id of ["v2_invalid", "v2_" + "A".repeat(30), "00000000-0000-4000-8000-000000000000"]) {
+      const rejected = await worker.fetch(new Request(`https://mcp.ekubo.org/artifact/${id}`), bindings, context);
+      expect(rejected.status).toBe(404);
+    }
+    const failed = await worker.fetch(new Request(ref.url), bindings, context);
+    expect(failed.status).toBe(503);
+    expect(failed.headers.get("cache-control")).toBe("no-store");
+    expect(failed.headers.get("retry-after")).toBe("1");
+    const message = await failed.text();
+    expect(JSON.parse(message)).toMatchObject({ error: { code: "artifact_store_unavailable" } });
+    expect(message).not.toContain(ref.url);
+    expect(message).not.toContain("no such table");
+
+    store.sqlite.exec("ALTER TABLE unavailable RENAME TO artifacts");
+    const recovered = await worker.fetch(new Request(ref.url), bindings, context);
+    expect(recovered.status).toBe(200);
+    expect(keccak256(stringToHex(await recovered.text()))).toBe(ref.integrity.value);
   });
 
   it("rejects browser origins outside the explicit allowlist", async () => {

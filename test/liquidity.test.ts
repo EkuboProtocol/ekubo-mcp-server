@@ -1,5 +1,5 @@
 import { decodeFunctionData } from "viem";
-import { fakeArtifactStore } from "./fake-r2.js";
+import { fakeArtifactStore } from "./fake-d1.js";
 import { describe, expect, it, mock } from "bun:test";
 import {
   planStepKinds,

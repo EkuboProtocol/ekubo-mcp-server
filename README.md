@@ -507,15 +507,16 @@ The agent does not ask for a separate confirmation first: wallet tooling is
 responsible for current-state simulation, presenting the simulated result,
 collecting authorization or signature, signing, and submission.
 
-Prepared execution plan bodies, read-call bundles — exact
-`wallet_batch_eth_call` argument objects, validated against the wallet
-boundary before storage — and token lists exported by `export_tokens` are
-stored in R2 — strongly consistent, so a fresh reference never 404s from replication lag — and served at
-`/artifact/<id>` so wallets fetch them by reference. All three travel as
-`artifact_reference` envelopes (under `execution_plan_reference`,
-`read_calls_reference`, and `token_list_reference`) whose `integrity.value`
-keccak256 and `bytes` count
-bind the exact stored bytes; the agent passes the envelope unchanged as the
+The Worker stores prepared execution plans, validated read-call bundles,
+exported token lists and typed-data signature requests in one D1 database.
+It commits each payload before returning an `artifact_reference` and serves
+`/artifact/<id>` from the same primary. Each link expires independently after
+one hour. A 404 calls for fresh preparation. On a 503, retry the same link
+after the indicated delay.
+
+The link contains the decryption key. Treat it as a bearer credential and
+keep it out of logs. The envelope's `integrity.value` (keccak256) and `bytes`
+bind the exact JSON bytes served. Pass the whole envelope unchanged as the
 wallet tool's `reference` argument — as a value carried in a variable from the
 producer result (`const ref = r.current_state_reads[0].read_calls_reference`),
 in the same code block when the harness runs tool calls as code, never retyped
@@ -964,6 +965,9 @@ bun run contracts:generate # when ../evm-contracts deployments or ABIs change
 bun run build
 bun run test
 bun run check
+# Before first use and after schema changes, initialize the local D1 simulator.
+database_id=$(bun -e 'console.log(Bun.JSONC.parse(await Bun.file("wrangler.jsonc").text()).d1_databases[0].database_id)')
+cf d1 migrations apply "$database_id" --local --persist-to .wrangler/state
 bun run dev
 ```
 
@@ -987,6 +991,26 @@ endpoint, such as a local `wrangler dev`. The scenario format and options are in
 cloud-wallet `docs/MCP-CONTEXT.md`. A full five-model run costs about 42,000
 neurons, more than the 10,000-neuron free daily allowance, so it is not part of
 CI.
+
+## Wallet artifact storage
+
+The [D1 schema](migrations/0001_artifacts.sql) uses one ordered primary key.
+Its prefix is the expiry in milliseconds. Its suffix is the SHA-256 digest
+of the link token. D1 holds encrypted bodies, including in its recovery
+history. A wallet fetch rejects expired links before querying D1. Issuance
+replaces the oldest expired row when possible, keeping the cost at one row
+write. Every five minutes the same Worker deletes up to 20,000 rows in
+batches of 100 if they expired more than 15 minutes ago. This leaves time
+for reuse without extending any link's lifetime.
+
+The Worker compresses bodies larger than 8 KiB when that saves bytes.
+It rejects inputs over 16 MiB and encoded bodies over 1,900,000 bytes to
+stay within D1's 2 MB row limit. Position reads are grouped by chain, with
+at most 128 calls and 512 KiB per group. Consume every group for a chain.
+
+Apply pending D1 migrations to the target database before deploying code
+that needs them. A storage cutover invalidates old links. Rerun the
+producer and recheck the resulting terms before wallet authorization.
 
 ## Deployment
 

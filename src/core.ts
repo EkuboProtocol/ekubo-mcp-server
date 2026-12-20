@@ -40,6 +40,7 @@ import { MCP_SERVER_VERSION } from "./version.js";
  * here keeps that contract in the type system instead of only in the comments.
  */
 type OptionalBindings =
+  | "MCP_TOOL_ANALYTICS"
   | "RATE_LIMITER"
   | "RATE_LIMITER_BURST"
   | "RATE_LIMITER_TOOLS"
@@ -54,7 +55,6 @@ export type Env = Omit<Cloudflare.Env, OptionalBindings> &
     ACROSS_API_URL?: string;
     LAYER_ZERO_API_URL?: string;
     LI_FI_API_URL?: string;
-    MCP_TOOL_ANALYTICS?: AnalyticsEngineDataset;
     ALLOWED_HOSTNAMES?: string;
     ALLOWED_ORIGINS?: string;
     MOONPAY_PUBLISHABLE_KEY?: string;

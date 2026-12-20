@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { encodeAbiParameters, getAddress, type Address } from "viem";
-import { fakeArtifactStore } from "./fake-r2.js";
+import { fakeArtifactStore } from "./fake-d1.js";
 import worker from "../src/index.js";
 import { checkSignedLink, LINK_TTL_SECONDS, ownershipStep, PROOF_TTL_SECONDS, type OwnershipRequest } from "../src/onramp-proof.js";
 import { LINK_SECRET, owner, stranger, withProof } from "./onramp-helpers.js";

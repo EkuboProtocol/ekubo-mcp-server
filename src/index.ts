@@ -3,6 +3,7 @@ import { coinbaseGuest } from "./coinbase-guest.js";
 import { onrampRedirect } from "./onramp-redirect.js";
 import openapi from "../openapi.json";
 import type { Env } from "./core.js";
+import { pruneOldRows } from "./artifact-database.js";
 import { ARTIFACT_TTL_SECONDS, loadArtifact } from "./artifact-store.js";
 import {
   chargeForMcpBody,
@@ -41,6 +42,18 @@ import {
 } from "./protocols.js";
 
 export default {
+  async scheduled(_controller: ScheduledController, env: Env) {
+    // A link is already unusable at expiry. Allow ordinary writes 15 minutes
+    // to reuse its row before paying for a separate delete. Keep transactions
+    // short on the same primary that serves wallets and bound catch-up work.
+    const cutoff = Date.now() - 15 * 60_000;
+    for (let batch = 0; batch < 200; batch++) {
+      const result = await pruneOldRows(env.ARTIFACT_STORE, cutoff);
+      if (!result.success) throw new Error("Artifact cleanup failed");
+      if (result.meta.changes === 0) break;
+    }
+  },
+
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     const url = new URL(request.url);
     const actor = rateLimitActor(request);
@@ -145,31 +158,8 @@ export default {
       );
     }
 
-    const artifactMatch = /^\/artifact\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/.exec(
-      url.pathname,
-    );
-    if (artifactMatch !== null) {
-      const body = await loadArtifact(env, artifactMatch[1]);
-      if (body === null) {
-        console.warn(
-          JSON.stringify({
-            event: "artifact_fetch_miss",
-            id: artifactMatch[1],
-          }),
-        );
-        return json(
-          {
-            error: {
-              code: "artifact_not_found_or_expired",
-              message:
-                "This reference has expired or never existed. Re-run the Ekubo tool that produced it to obtain a fresh reference.",
-            },
-          },
-          404,
-        );
-      }
-      return artifactResponse(request, body);
-    }
+    const artifactMatch = /^\/artifact\/([^/]+)$/.exec(url.pathname);
+    if (artifactMatch !== null) return fetchArtifact(request, env, artifactMatch[1]);
 
     const protocolSkill = PROTOCOL_SKILL_HTTP_FILES.get(url.pathname);
     if (protocolSkill !== undefined) {
@@ -292,11 +282,11 @@ export default {
                 "Platform-neutral codec IDs with explicit implementation assertions; wallets execute only locally installed allowlisted codecs and never fetch code from a plan.",
             },
             operational_semantics: {
-              mcp_tool_result_storage: `wallet_payload_bodies_only: prepared execution plan bodies, read-call bundles (exact wallet_batch_eth_call argument objects), and token lists exported by export_tokens are retained at ${url.origin}/artifact/<id> for ${ARTIFACT_TTL_SECONDS} seconds so wallets fetch them by reference instead of receiving them through the agent; no other tool results are stored or replayed`,
+              mcp_tool_result_storage: `wallet_payload_bodies_only: prepared execution plan bodies, read-call bundles (exact wallet_batch_eth_call argument objects), token lists exported by export_tokens, and typed-data signature requests are available at ${url.origin}/artifact/<id> for ${ARTIFACT_TTL_SECONDS} seconds so wallets fetch them by reference instead of receiving them through the agent; no other tool results are stored or replayed`,
               artifact_delivery: {
                 mode: "reference",
                 envelope_kind: "artifact_reference",
-                artifact_types: ["execution_plan", "read_calls", "token_list"],
+                artifact_types: ["execution_plan", "read_calls", "token_list", "typed_data_signature_request"],
                 fetch_url_template: `${url.origin}/artifact/<id>`,
                 storage_ttl_seconds: ARTIFACT_TTL_SECONDS,
                 handling:
@@ -304,7 +294,7 @@ export default {
                 integrity:
                   "reference.integrity.value is keccak256 of the exact bytes served and reference.bytes their exact length; wallets recompute both over the fetched body and must refuse a mismatch",
                 staleness:
-                  "No timestamps travel in the envelope. A plan's validity is expressed by the deadline inside its calldata and enforced by the wallet's simulation against current chain state.",
+                  "The link can outlive the plan. Check the calldata deadline and simulate against current chain state before signing.",
               },
               mcp_http_cache:
                 "no-store; tool calls are not replayed from an MCP cache",
@@ -662,6 +652,34 @@ function applySecurityHeaders<T extends Response>(secured: T): T {
   secured.headers.set("referrer-policy", "no-referrer");
   secured.headers.set("x-frame-options", "DENY");
   return secured;
+}
+
+async function fetchArtifact(request: Request, env: Env, id: string) {
+  let body: string | null;
+  try {
+    body = await loadArtifact(env, id);
+  } catch {
+    // A transient failure does not invalidate the reference. Never log its key.
+    return json(
+      { error: {
+        code: "artifact_store_unavailable",
+        message: "The wallet payload is temporarily unavailable. Retry this same reference shortly.",
+      } },
+      503,
+      { "cache-control": "no-store", "retry-after": "1" },
+    );
+  }
+  if (body === null) {
+    return json(
+      { error: {
+        code: "artifact_not_found_or_expired",
+        message: "This reference has expired or never existed. Re-run the Ekubo tool that produced it to obtain a fresh reference.",
+      } },
+      404,
+      { "cache-control": "no-store" },
+    );
+  }
+  return artifactResponse(request, body);
 }
 
 function artifactResponse(request: Request, body: string) {

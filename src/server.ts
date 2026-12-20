@@ -2192,18 +2192,22 @@ export function createEkuboServer(
       if (result?.isError === true || result?.structuredContent === undefined) {
         return result;
       }
-      const { value, replaced, chainIds } = await referenceWalletArtifacts(
-        env,
-        origin,
-        result.structuredContent,
-      );
-      if (replaced === 0) return result;
-      const structured = withWalletSupportNotices(value, chainIds);
-      return {
-        ...result,
-        content: [{ type: "text" as const, text: JSON.stringify(structured) }],
-        structuredContent: structured,
-      };
+      try {
+        const { value, replaced, chainIds } = await referenceWalletArtifacts(
+          env,
+          origin,
+          result.structuredContent,
+        );
+        if (replaced === 0) return result;
+        const structured = withWalletSupportNotices(value, chainIds);
+        return {
+          ...result,
+          content: [{ type: "text" as const, text: JSON.stringify(structured) }],
+          structuredContent: structured,
+        };
+      } catch (error) {
+        return toolFailure(error);
+      }
     });
   }) as typeof server.registerTool;
 
@@ -3572,15 +3576,19 @@ async function toolResult(run: () => unknown | Promise<unknown>) {
       structuredContent,
     };
   } catch (error) {
-    const structuredContent = { error: toolError(error) };
-    return {
-      isError: true,
-      content: [
-        { type: "text" as const, text: JSON.stringify(structuredContent) },
-      ],
-      structuredContent,
-    };
+    return toolFailure(error);
   }
+}
+
+function toolFailure(error: unknown) {
+  const structuredContent = { error: toolError(error) };
+  return {
+    isError: true,
+    content: [
+      { type: "text" as const, text: JSON.stringify(structuredContent) },
+    ],
+    structuredContent,
+  };
 }
 
 function toolError(error: unknown) {
@@ -3960,7 +3968,7 @@ For a detail view, call \`get_position\` with the owner, chain, positions manage
 
 ## Execute the current-state query
 
-Pass \`current_state_query.read_calls_reference\` unchanged as \`wallet_batch_eth_call\`'s reference argument. \`get_positions_by_owner\` returns the same envelopes under \`current_state_reads[]\`, one \`{ chain_id, read_calls_reference }\` per chain. The stored bundle is a single Multicall3 \`eth_call\` at \`pending\` whose decode plan contains the canonical outer and child ABIs, expected result count, and required success flags. The surrounding query metadata contains the expected owner for comparison after decoding, and each position's \`state_call_id\` names its call in the results. The wallet uses fixed JSON-safe serialization, includes raw return bytes by default, and must preserve them on decode failure. The remote Ekubo MCP server does not receive or decode the onchain result.
+Pass \`current_state_query.read_calls_reference\` unchanged as \`wallet_batch_eth_call\`'s reference argument. \`get_positions_by_owner\` returns the same envelopes under \`current_state_reads[]\`, one or more \`{ chain_id, read_calls_reference }\` groups per chain. Process every group, including repeated chain IDs. The stored bundle is a single Multicall3 \`eth_call\` at \`pending\` whose decode plan contains the canonical outer and child ABIs, expected result count, and required success flags. The surrounding query metadata contains the expected owner for comparison after decoding, and each position's \`state_call_id\` names its call in the results. The wallet uses fixed JSON-safe serialization, includes raw return bytes by default, and must preserve them on decode failure. The remote Ekubo MCP server does not receive or decode the onchain result.
 
 "Unchanged" means passed through as a value from the producer result, in the same code block that received it. In a code-mode harness (the server names are the harness's own):
 
