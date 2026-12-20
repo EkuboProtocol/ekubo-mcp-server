@@ -509,9 +509,11 @@ collecting authorization or signature, signing, and submission.
 
 The Worker stores prepared execution plans, validated read-call bundles,
 exported token lists and typed-data signature requests in one D1 database.
-It commits each payload before returning an `artifact_reference` and serves
-`/artifact/<id>` from the same primary. Each link expires independently after
-one hour. A 404 calls for fresh preparation. On a 503, retry the same link
+It commits each payload on the primary before returning an `artifact_reference`.
+A nearby D1 replica can serve `/artifact/<id>` because each link's bytes are
+immutable. The Worker checks a replica miss on the primary in case the write
+is still propagating. Each link expires independently after one hour.
+A 404 calls for fresh preparation. On a 503, retry the same link
 after the indicated delay.
 
 The link contains the decryption key. Treat it as a bearer credential and
@@ -1008,7 +1010,8 @@ It rejects inputs over 16 MiB and encoded bodies over 1,900,000 bytes to
 stay within D1's 2 MB row limit. Position reads are grouped by chain, with
 at most 128 calls and 512 KiB per group. Consume every group for a chain.
 
-Apply pending D1 migrations to the target database before deploying code
+The hosted database uses automatic D1 read replication. The same code also
+works on a primary-only database. Apply migrations before deploying code
 that needs them. A storage cutover invalidates old links. Rerun the
 producer and recheck the resulting terms before wallet authorization.
 

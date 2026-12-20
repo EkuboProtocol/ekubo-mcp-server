@@ -304,6 +304,46 @@ describe("D1 artifact lifetime and integrity", () => {
     expect(await storedBody(env, fourth)).toEqual(planFixture("10"));
   });
 
+  it("confirms a lagging replica miss once on the primary and serves replica hits directly", async () => {
+    const replica = fakeArtifactStore({ isReplica: true });
+    const store = fakeArtifactStore({ replica });
+    const env = { ARTIFACT_STORE: store } as unknown as Env;
+    const ref = await issue(env);
+    expect(store.size).toBe(1);
+    expect(replica.size).toBe(0);
+    const session = spyOn(store, "withSession");
+    const primaryRead = spyOn(store, "prepare");
+    const replicaRead = spyOn(replica, "prepare");
+    expect(await storedBody(env, ref)).toEqual(planFixture());
+    expect(session).toHaveBeenCalledWith("first-unconstrained");
+    expect(replicaRead).toHaveBeenCalledTimes(1);
+    expect(primaryRead).toHaveBeenCalledTimes(1);
+
+    const { k, body } = store.sqlite.query<{ k: string; body: string }, []>("SELECT k, body FROM artifacts").get()!;
+    replica.sqlite.query("INSERT INTO artifacts(k, body) VALUES(?1, ?2)").run(k, body);
+    expect(await storedBody(env, ref)).toEqual(planFixture());
+    expect(replicaRead).toHaveBeenCalledTimes(2);
+    expect(primaryRead).toHaveBeenCalledTimes(1);
+
+    // Even a replica that still has the expired bytes is never queried.
+    setSystemTime(Date.now() + ARTIFACT_TTL_SECONDS * 1000 + 1);
+    expect(await loadArtifact(env, idOf(ref))).toBeNull();
+    expect(session).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not retry a primary miss, and never converts a failed confirmation to a 404", async () => {
+    const { env, store } = testEnv();
+    const ref = await issue(env);
+    store.clear();
+    const prepare = spyOn(store, "prepare");
+    expect(await loadArtifact(env, idOf(ref))).toBeNull();
+    expect(prepare).toHaveBeenCalledTimes(1);
+
+    const lagging = fakeArtifactStore({ replica: fakeArtifactStore({ isReplica: true }) });
+    lagging.sqlite.exec("ALTER TABLE artifacts RENAME TO unavailable");
+    await expect(loadArtifact({ ...env, ARTIFACT_STORE: lagging }, idOf(ref))).rejects.toThrow();
+  });
+
   it("prunes idle expired rows in bounded batches without deleting a valid reference", async () => {
     const { env, store } = testEnv();
     const now = Date.now();
