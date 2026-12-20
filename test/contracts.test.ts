@@ -1,3 +1,4 @@
+import { LIMIT_ORDER_BOOK, LIMIT_ORDER_LENS, LIMIT_ORDER_MANAGER } from "../src/limit-order-deployments.js";
 import { describe, expect, it } from "bun:test";
 import {
   contractAddressResource,
@@ -48,9 +49,9 @@ describe("contract resource provenance", () => {
       expect(provenance.source_repository).toBe("evm-contracts");
       expect(provenance.source_commit).toMatch(/^[0-9a-f]{40}$/);
       expect(provenance.source_tag).toMatch(/^v/);
-      expect(provenance.source_release.tag).toBe("v3.4.0");
-      expect(provenance.source_release.commit).toMatch(/^[0-9a-f]{40}$/);
-      expect(provenance.source_release.url).toBe(
+      expect(provenance.source_release?.tag).toBe("v3.4.0");
+      expect(provenance.source_release?.commit).toMatch(/^[0-9a-f]{40}$/);
+      expect(provenance.source_release?.url).toBe(
         "https://github.com/EkuboProtocol/evm-contracts/releases/tag/v3.4.0",
       );
       expect(typeof provenance.source_worktree_dirty_at_snapshot).toBe(
@@ -111,6 +112,21 @@ describe("contract resource provenance", () => {
       expect({ chainId, orders: contracts[ordersV3Address(chainId)]?.name }).toEqual(
         { chainId, orders: "Orders" },
       );
+    }
+  });
+
+  it("publishes the verified book, manager and lens only for supported mainnets", () => {
+    for (const chain of [...productionChainIds, "11155111"]) {
+      for (const address of [LIMIT_ORDER_BOOK, LIMIT_ORDER_MANAGER, LIMIT_ORDER_LENS]) {
+        const resource = contractAddressResource(chain, address);
+        if (chain === "4326" || chain === "11155111") {
+          expect(resource).toBeUndefined();
+          continue;
+        }
+        expect(resource?.provenance.source_commit).toBe("47a26ec6572faa1336947ced5850e745fd3c6b84");
+        expect(resource?.deployment.address_source).toContain("/" + chain + "/run-latest.json");
+        expect(resource?.abi_snapshot.available).toBe(true);
+      }
     }
   });
 

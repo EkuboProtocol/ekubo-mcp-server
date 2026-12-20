@@ -49,7 +49,7 @@ type Budget = {
 };
 
 const ENDPOINTS: Record<string, Budget> = {
-  "/mcp": { instructions: 9_200, tools: 139_500, tool: 5_200, resources: 4_400 },
+  "/mcp": { instructions: 9_200, tools: 142_500, tool: 5_200, resources: 4_400 },
   "/mcp/ekubo": { instructions: 5_250, tools: 54_500, tool: 5_200, resources: 1_900 },
   "/mcp/ekubo-advanced": { instructions: 4_650, tools: 20_000, tool: 2_000, resources: 900 },
   "/mcp/aave": { instructions: 4_750, tools: 8_500, tool: 1_500, resources: 300 },

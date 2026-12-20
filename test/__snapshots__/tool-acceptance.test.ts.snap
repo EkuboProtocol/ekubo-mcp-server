@@ -3,12 +3,12 @@
 exports[`Google Connected Apps wire contract pins registration-relevant tools and instructions for each Ekubo facet 1`] = `
 {
   "/mcp/ekubo": {
-    "count": 20,
-    "sha256": "95c3954f4e45f2c086280682f01490a6e141a18a30119c572e7190eb755bee01",
+    "count": 29,
+    "sha256": "246c972326a9548efc1462216e076d73bb2c39f9f38e63627a56daad78b6ca19",
   },
   "/mcp/ekubo-advanced": {
     "count": 16,
-    "sha256": "20a9b70ed927a7d893b5b6c8429309617f5fe5afbcbff3321b2f78459975e7c1",
+    "sha256": "9a6514865b98d07c4dda684f0d578c6a4c19ea3bd753eb684eed2ad7ff789e0d",
   },
 }
 `;

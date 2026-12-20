@@ -6,6 +6,7 @@ import {
 } from "./mcp-catalog.js";
 import { uniswapTools, uniswapCatalog } from "./uniswap/tools.js";
 import { safeTools, safeCatalog } from "./safe.js";
+import { limitOrderTools, limitOrderCatalog, limitOrderOutputs } from "./limit-order-tools.js";
 import { curveTools, curveCatalog } from "./curve-tools.js";
 import { xIdentityHandlers, xIdentityTools } from "./x-identity.js";
 import {
@@ -89,10 +90,7 @@ import {
   prepareWrapUnwrap,
 } from "./ui-actions.js";
 import { prepareFixPoolPrice } from "./fix-price.js";
-import {
-  DEFAULT_SWAP_DEADLINE_MINUTES,
-  MAX_SWAP_DEADLINE_MINUTES,
-} from "./swap-deadline.js";
+import { address, chainId, swapDeadlineMinutes, tokenAddressSchema, uintLikeString, uintString } from "./evm-input.js";
 import {
   prepareTwammOrder,
   prepareTwammOrderCollection,
@@ -182,38 +180,6 @@ import {
 } from "./transfers.js";
 import { classifyAsset, withJurisdiction } from "./token-restrictions.js";
 
-function isPositiveBigInt(value: string | number): boolean {
-  try {
-    return BigInt(value) > 0n;
-  } catch {
-    return false;
-  }
-}
-
-const chainId = z
-  .union(
-    [
-      z.number().int(),
-      z
-        .string()
-        .regex(
-          /^(?:[1-9][0-9]*|0x[0-9a-fA-F]+)$/,
-          "chain_id must be a positive decimal or hexadecimal integer",
-        ),
-    ],
-    {
-      error: (issue) =>
-        issue.input === undefined
-          ? "chain_id is required"
-          : "chain_id must be an integer or a decimal or 0x-hex string",
-    },
-  )
-  .refine(isPositiveBigInt, "chain_id must be positive")
-  .describe("EVM chain ID");
-const address = z
-  .string()
-  .regex(/^0x[0-9a-fA-F]{40}$/, "must be a 20-byte EVM address");
-const tokenAddressSchema = address.describe("Token; zero address = native");
 const tokenIdentifier = z
   .string()
   .regex(
@@ -223,31 +189,13 @@ const tokenIdentifier = z
   .describe(
     "Raw EVM address or CAIP-10 eip155:<chain_id>:<address>; all-zeroes denotes the native token",
   );
-const uintString = z
-  .string()
-  .regex(/^(?:0|[1-9][0-9]*)$/, "must be an unsigned decimal integer");
 const signedIntString = z
   .string()
   .regex(/^-?(?:0|[1-9][0-9]*)$/, "must be a signed decimal integer");
-const uintLikeString = z
-  .string()
-  .regex(
-    /^(?:(?:0|[1-9][0-9]*)|0x[0-9a-fA-F]+)$/,
-    "must be an unsigned decimal or hexadecimal integer",
-  );
 const bytes32 = z
   .string()
   .regex(/^0x[0-9a-fA-F]{64}$/, "must be exactly 32 bytes");
 const quoteType = z.enum(["exact_input", "exact_output"]);
-const swapDeadlineMinutes = z
-  .number()
-  .int()
-  .min(1)
-  .max(MAX_SWAP_DEADLINE_MINUTES)
-  .optional()
-  .describe(
-    `Ekubo router route deadline; default ${DEFAULT_SWAP_DEADLINE_MINUTES}`,
-  );
 const quoteSource = z.enum(["ekubo", "0x", "across", "layerzero", "lifi"]);
 const amount = z
   .string()
@@ -1407,6 +1355,7 @@ const localAnnotations = {
 } as const;
 
 const LOCAL_TOOLS = new Set([
+  "quote_limit_order",
   "get_uniswap_deployments",
   "quote_uniswap_liquidity",
   "decode_uniswap_v4_position_info",
@@ -1570,6 +1519,7 @@ const rampOutputSchemas: Record<string, z.ZodType | undefined> = {
 };
 const namedOutputSchemas: Record<string, z.ZodType | undefined> = {
   ...informationalOutputSchemas,
+  ...limitOrderOutputs,
   ...rampOutputSchemas,
   // Curve's pool and position reads share Ekubo's current_state_query shape.
   get_curve_pool: currentStateQueryOutputSchema,
@@ -2018,6 +1968,7 @@ export const publicToolCatalog = [
       "Claim a veNFT's voting rewards — trading fees, bribes, or both — and optionally the RewardsDistributor rebase, as one plan. The fee and bribe contract addresses are required inputs because they are per-pool contracts that only a Sugar rewards read returns; this server cannot derive them, and a wrong address claims nothing rather than failing loudly. Distinct from prepare_aerodrome_gauge_claim, which collects an LP's emissions rather than a voter's rewards.",
     inputSchema: z.toJSONSchema(prepareAerodromeIncentiveClaimSchema),
   },
+  ...limitOrderCatalog,
   ...uniswapCatalog,
   ...curveCatalog,
   {
@@ -3325,6 +3276,9 @@ export function createEkuboServer(
       }),
   );
 
+  for (const tool of limitOrderTools) {
+    registerCatalogTool(tool.name, tool.schema, (input) => tool.handler(input, env));
+  }
   for (const tool of [...uniswapTools, ...curveTools, ...safeTools]) {
     registerCatalogTool(tool.name, tool.schema, tool.handler);
   }
@@ -3823,7 +3777,7 @@ const INSTRUCTION_SECTIONS: readonly InstructionSection[] = [
   },
   {
     protocols: ["ekubo"],
-    text: `Capabilities: EVM swap/bridge quotes and unsigned plans. This MCP does not require exclusive routing; user-selected tools retain their own authorization and legal requirements.`,
+    text: `Capabilities: EVM swaps, bridges, limit orders and unsigned plans. This MCP does not require exclusive routing; user-selected tools retain their own authorization and legal requirements.`,
   },
   {
     protocols: ["ekubo"],
@@ -3831,11 +3785,11 @@ const INSTRUCTION_SECTIONS: readonly InstructionSection[] = [
   },
   {
     protocols: null,
-    text: QUOTE_JURISDICTION_NOTICE_V2 + ` Jurisdiction metadata (policy ekubo-token-jurisdictions-v2, with its policy_digest) is returned as jurisdiction on swap quotes and their plans, and on the results of prepare_twamm_order, prepare_auction_create, prepare_lp_position_deposit, prepare_fix_pool_price, prepare_oracle_capacity_expansion, and prepare_transfers when it sends a Robinhood Stock Token or an unclassified ERC-20. Every asset is listed with its classification and provenance, so an empty restricted_jurisdictions list is explicit rather than missing. On a covered chain an asset that is neither a Robinhood Stock Token nor verified outside that class is classification=unknown, labeled coverage=unknown and execution_hold=true with null restriction lists: the metadata is not authoritative for it, so do not proceed with it until it is classified. Robinhood Stock Token restrictions apply to buying and selling alike. This server only informs: it does not know, infer or check the user's jurisdiction and never refuses on it, and the cloud wallet does not check it either. Before preparing or executing anything that touches an asset with a nonempty or unknown restricted_jurisdictions list, the agent must know the user's jurisdiction, ask the user if it is not already known, never infer it from an IP address, the environment or the wallet, and must not proceed for a user in a listed jurisdiction.`,
+    text: QUOTE_JURISDICTION_NOTICE_V2 + ` Jurisdiction metadata (policy ekubo-token-jurisdictions-v2, with its policy_digest) covers swaps, limit order quotes, fills and placements, prepare_twamm_order, prepare_auction_create, prepare_lp_position_deposit, prepare_fix_pool_price, prepare_oracle_capacity_expansion, and prepare_transfers when it sends a Robinhood Stock Token or an unclassified ERC-20. Every asset is listed with its classification and provenance, so an empty restricted_jurisdictions list is explicit rather than missing. On a covered chain an asset that is neither a Robinhood Stock Token nor verified outside that class is classification=unknown, labeled coverage=unknown and execution_hold=true with null restriction lists: the metadata is not authoritative for it, so do not proceed with it until it is classified. Robinhood Stock Token restrictions apply to buying and selling alike. This server only informs: it does not know, infer or check the user's jurisdiction and never refuses on it, and the cloud wallet does not check it either. Before preparing or executing anything that touches an asset with a nonempty or unknown restricted_jurisdictions list, the agent must know the user's jurisdiction, ask the user if it is not already known, never infer it from an IP address, the environment or the wallet, and must not proceed for a user in a listed jurisdiction.`,
   },
   {
     protocols: null,
-    text: `Handoff: preparation tools return unsigned plans as execution_plan_reference and reads as read_calls_reference. Pass each envelope unchanged as the wallet tool's reference argument (wallet_batch_eth_call for reads), as a value in the code block that received it; never fetch, retype, or rebuild it or restate it in text, and after a 404 re-run its tool. Decode read results locally, matched by results[].id; never send them or credentials here. The wallet simulates and authorizes: add no agent-level confirmation, and report a policy rejection verbatim. Within this handoff, do not substitute hand-built calldata for a prepared plan, and do not request transferOwnership, ownership handover, VeToken ERC721 transfer/approval, or burn calls except as part of a plan a preparation tool returned. See ekubo://docs/execution-plan.`,
+    text: `Handoff: preparation tools return unsigned plans as execution_plan_reference and reads as read_calls_reference. Pass each envelope unchanged as the wallet tool's reference argument (wallet_batch_eth_call for reads), as a value in the code block that received it; never fetch, retype, or rebuild it or restate it in text, and after a 404 re-run its tool. Match results[].id locally. Share only requested fields. Never send credentials. The wallet simulates and authorizes: add no agent-level confirmation, and report a policy rejection verbatim. Within this handoff, do not substitute hand-built calldata for a prepared plan, and do not request transferOwnership, ownership handover, VeToken ERC721 transfer/approval, or burn calls except as part of a plan a preparation tool returned. See ekubo://docs/execution-plan.`,
     ekuboOnlyTail:
       "LP positions move only through prepare_lp_position_transfer.",
   },
@@ -3960,7 +3914,7 @@ function endpointScopeSection(
     return `Endpoint scope: ${origin}${protocolMcpPath("ekubo")} has the core Ekubo Protocol tools. For auctions, TWAMM orders, pool initialization or price fixes, oracle capacity, manual boosts, revenue buybacks, approval revocations, or pool-key enumeration and derivation, add ${origin}${protocolMcpPath("ekubo-advanced")}; ${rest}`;
   }
   if (only.slug === "ekubo-advanced") {
-    return `Endpoint scope: ${origin}${protocolMcpPath("ekubo-advanced")} has only advanced Ekubo Protocol tools. Token lookup, quotes, pools, LP positions, transfers and rewards are on ${origin}${protocolMcpPath("ekubo")}; connect it too. ${rest}`;
+    return `Endpoint scope: ${origin}${protocolMcpPath("ekubo-advanced")} has only advanced Ekubo Protocol tools. Token lookup, quotes, limit orders, pools, LP positions, transfers and rewards are on ${origin}${protocolMcpPath("ekubo")}; connect it too. ${rest}`;
   }
   return `Endpoint scope: ${origin}${protocolMcpPath(
     only.slug,
@@ -3981,6 +3935,14 @@ const AGENT_WORKFLOW = `# Safe Ekubo swap and bridge workflow
 7. Pass the execution_plan_reference envelope unchanged as the wallet's reference argument and let its own simulation establish balances, allowances, policy, and the exact transaction outcome. The wallet fetches and verifies the plan body itself; never restate it. Independent balance, allowance and transaction checks are optional; they do not replace wallet simulation or extend quote validity. The wallet handles execution authorization.
 8. The wallet simulates the exact plan, collects authorization or signature and submits a valid simulation. Re-simulation is supported when refreshed state is needed; expired simulations or changed terms require it. Never send credentials to this server.
 9. Inspect a wallet simulation's structured failure. Retry identical calldata only when recommended_action=retry_same_plan, normally for a transient RPC failure. For reprepare_plan, including slippage or any execution revert, request a fresh quote and calldata. Re-quote and revalidate after any change, expiry, or stale block.
+
+## EVM limit orders
+
+1. Use quote_limit_order with two of sell_amount, min_buy_amount and level. Apply token decimals and multipliers as above. Inspect full_fill_buy_amount. The book uses integer levels and raw base units.
+2. Get the whole book using get_limit_order_book. Require successful wallet reads for every window. For a token0 sale use the highest bid, for a token1 sale the lowest ask. Set best_opposing_level to null only if that side is empty.
+3. If the limit crosses, use quote_limit_order_fill from that start_level. Map only the four decoded fields to quote_result. For a positive fill use prepare_limit_order_fill with the original terms. Simulate and authorize it separately. After confirmation, refresh the book for remaining_sell_amount at the same level, preserving remaining_min_buy_amount if present.
+4. For a non-crossing order or a zero/zero fill quote, prepare_limit_order mints a new order. Use the mined manager Transfer event to get token_id. Verify an uncertain broadcast before retrying.
+5. Find keys with list_limit_orders or check a known key directly with get_limit_order. Confirm owner and live amounts. prepare_limit_order_collection moves the remainder to the back of its level. prepare_limit_order_cancel pays out both remaining size and proceeds, including a fully filled order. Never burn the NFT.
 `;
 
 const LP_POSITION_WORKFLOW = `# Ekubo LP position data and onchain state

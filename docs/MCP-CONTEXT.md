@@ -42,7 +42,11 @@ connection instead of once per protocol (0.50.0 measurements):
 Every endpoint except `/mcp/safe` carries the CLO jurisdiction notice and the
 jurisdiction-metadata paragraph verbatim, about 480 tokens, and
 `get_quotes_with_plans` carries the notice again in its description. Raise a
-budget only with a reason the extra tokens buy. One such raise: every non-Safe
+budget only with a reason the extra tokens buy. The bundled tools budget grew
+from 139,500 to 142,500 characters for nine limit order tools. Keeping the
+order key, both sides of the quote and all four decoded fields in the schemas
+lets clients distinguish an immediate fill from a resting order and preserve
+the original minimum. The Ekubo and combined endpoint budgets are unchanged. One such raise: every non-Safe
 instructions budget grew by 550 characters (about 115 tokens) for the opening
 scope sentence, after agents read the handoff rules as a ban on the user's own
 cast/sncast work outside this server. Restrictive rules in this text are scoped

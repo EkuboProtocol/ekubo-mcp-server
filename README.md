@@ -63,7 +63,7 @@ per-protocol endpoint.
 `/mcp` remains the endpoint for the bundled catalog. Safe clients must add `/mcp/safe`.
 
 Ekubo itself is split in two. `/mcp/ekubo` carries the core tools most
-sessions use: tokens, quotes and swaps, pools, LP positions and deposits,
+sessions use: tokens, quotes and swaps, limit orders, pools, LP positions and deposits,
 withdrawals and claims, liquidity opportunities, transfers, wrap/unwrap,
 and rewards. `/mcp/ekubo-advanced` carries the rarely used
 operator tools: auctions, TWAMM orders, pool initialization and price fixes,
@@ -190,6 +190,51 @@ additional upstream fields.
   v3 discriminator, and concentrated, stableswap or full-range parameters.
   Returns `{ "decoded_config": { ... } }`, matching `derive_pool_id`'s
   `decoded_config`; `fee` is a decimal string and `fee_hex` is exact uint64 hex.
+
+### EVM limit orders
+
+Use the core Ekubo endpoint for limit orders. The book, manager and depth
+lens are available on chains 1, 10, 56, 100, 130, 137, 143, 480, 4663, 8453,
+42161, 57073 and 99901. On 99901 use a compatible wallet with Elysium
+support. All amounts are decimal strings in raw token base units. Use
+`get_token` to resolve decimals and share multipliers first.
+
+1. Use `quote_limit_order` with a pair and two of `sell_amount`,
+   `min_buy_amount` and `level`. A level in [−887228, 887228] prices the
+   lower-address token in the higher-address token. Deriving a level rounds
+   toward the requested minimum. Check the returned full-fill proceeds.
+   A resting order has no guaranteed fill or expiry.
+2. Pass the full `get_limit_order_book` read reference to
+   `wallet_batch_eth_call`. Combine the successful windows in the returned
+   order. For a token0 sale take the highest bid. For a token1 sale take
+   the lowest ask. Pass that level as `best_opposing_level` or use null
+   for an empty opposite side. A failed or partial scan cannot show that
+   a book is empty.
+3. If the order crosses, run `quote_limit_order_fill` using that
+   `start_level`. Pass just the four decoded fields of the wallet quote in
+   snake case as `quote_result`. With a positive fill use
+   `prepare_limit_order_fill` with the same terms. The Yul router must
+   trade the quoted input to the sender or revert. The executable minimum
+   accounts for rounding at one worse level, capped at the quote, with an
+   explicit proportional minimum rounded up. The default deadline is 30
+   minutes. After confirmation, recheck the book for the remainder at the
+   same level and use the returned remaining minimum when present.
+4. For an uncrossed order or a zero/zero quote, use `prepare_limit_order`
+   to mint the order NFT. Read its ID from the manager's Transfer event
+   in the confirmed receipt. A simulated ID may differ. If submission is
+   uncertain, reconcile the receipt before attempting another placement.
+5. Use `list_limit_orders` to find indexed keys owned by a wallet and
+   `get_limit_order` to check a specific NFT, pair and side even if the
+   index lags. Verify owner, unfilled amount and proceeds through the
+   returned read reference. Each NFT may have multiple keys.
+6. `prepare_limit_order_collection` pays proceeds to the sender. Any
+   unfilled amount goes to the back of its level and separate collections
+   can lose rounding dust. `prepare_limit_order_cancel` returns proceeds
+   and remaining size, including withdrawal after a full fill. Neither
+   operation burns the NFT.
+
+Pass each reference unchanged to the wallet. Each preparation is one
+separately simulated and authorized step. The server never signs or submits.
 
 ### Aave V3
 
