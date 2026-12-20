@@ -72,6 +72,11 @@
       "binding": "ARTIFACT_STORE",
       "database_name": "mcp-artifacts",
       "database_id": "3b8ecfb6-877b-40da-92f2-0a91b64813e2"
+    },
+    {
+      "binding": "ARTIFACT_STORE_ENAM",
+      "database_name": "mcp-artifacts-enam",
+      "database_id": "21e8a4a6-dbe5-415e-940c-8e8222444e5f"
     }
   ],
   // Per-caller budgets. The endpoint is unauthenticated, so the caller is an

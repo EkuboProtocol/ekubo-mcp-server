@@ -508,8 +508,8 @@ responsible for current-state simulation, presenting the simulated result,
 collecting authorization or signature, signing, and submission.
 
 The Worker stores prepared execution plans, validated read-call bundles,
-exported token lists and typed-data signature requests in one D1 database.
-It commits each payload on the primary before returning an `artifact_reference`.
+exported token lists and typed-data signature requests in D1. Each payload is
+committed once on its regional primary before an `artifact_reference` is returned.
 A nearby D1 replica can serve `/artifact/<id>` because each link's bytes are
 immutable. The Worker checks a replica miss on the primary in case the write
 is still propagating. Each link expires independently after one hour.
@@ -967,9 +967,11 @@ bun run contracts:generate # when ../evm-contracts deployments or ABIs change
 bun run build
 bun run test
 bun run check
-# Before first use and after schema changes, initialize the local D1 simulator.
-database_id=$(bun -e 'console.log(Bun.JSONC.parse(await Bun.file("wrangler.jsonc").text()).d1_databases[0].database_id)')
-cf d1 migrations apply "$database_id" --local --persist-to .wrangler/state
+# Before first use and after schema changes, initialize both local databases.
+bun -e 'for (const db of Bun.JSONC.parse(await Bun.file("wrangler.jsonc").text()).d1_databases) console.log(db.database_id)' |
+  while read -r database_id; do
+    cf d1 migrations apply "$database_id" --local --persist-to .wrangler/state || exit 1
+  done
 bun run dev
 ```
 
@@ -1001,7 +1003,7 @@ Its prefix is the expiry in milliseconds. Its suffix is the SHA-256 digest
 of the link token. D1 holds encrypted bodies, including in its recovery
 history. A wallet fetch rejects expired links before querying D1. Issuance
 replaces the oldest expired row when possible, keeping the cost at one row
-write. Every five minutes the same Worker deletes up to 20,000 rows in
+write. Every five minutes the same Worker deletes up to 20,000 rows per database in
 batches of 100 if they expired more than 15 minutes ago. This leaves time
 for reuse without extending any link's lifetime.
 
@@ -1010,10 +1012,17 @@ It rejects inputs over 16 MiB and encoded bodies over 1,900,000 bytes to
 stay within D1's 2 MB row limit. Position reads are grouped by chain, with
 at most 128 calls and 512 KiB per group. Consume every group for a chain.
 
-The hosted database uses automatic D1 read replication. The same code also
-works on a primary-only database. Apply migrations before deploying code
-that needs them. A storage cutover invalidates old links. Rerun the
-producer and recheck the resulting terms before wallet authorization.
+The hosted Worker uses Cloudflare's request continent to choose a writer.
+North and South America use `ARTIFACT_STORE_ENAM` (eastern North America).
+Other locations, missing metadata and single-database deployments use
+`ARTIFACT_STORE` (western Europe). The opaque ID identifies the issuing
+database, so a wallet can fetch from any region. Existing links continue
+to resolve in Europe. Treat IDs as opaque and pass URLs unchanged.
+
+Apply the same migrations to both databases before deploying. Both use
+automatic D1 read replication. The scheduled handler sweeps both, even if
+one fails. To stop issuing in a region, keep its read binding and ID parser
+available for at least the one-hour lifetime of outstanding links.
 
 ## Deployment
 

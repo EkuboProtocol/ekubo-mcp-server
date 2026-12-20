@@ -3,7 +3,7 @@ import { coinbaseGuest } from "./coinbase-guest.js";
 import { onrampRedirect } from "./onramp-redirect.js";
 import openapi from "../openapi.json";
 import type { Env } from "./core.js";
-import { pruneOldRows } from "./artifact-database.js";
+import { artifactWriter, pruneOldRows } from "./artifact-database.js";
 import { ARTIFACT_TTL_SECONDS, loadArtifact } from "./artifact-store.js";
 import {
   chargeForMcpBody,
@@ -41,16 +41,22 @@ import {
   type ProtocolSlug,
 } from "./protocols.js";
 
+async function sweepArtifacts(db: D1Database, cutoff: number) {
+  for (let batch = 0; batch < 200; batch++) {
+    const result = await pruneOldRows(db, cutoff);
+    if (!result.success) throw new Error("Artifact cleanup failed");
+    if (result.meta.changes === 0) break;
+  }
+}
+
 export default {
   async scheduled(_controller: ScheduledController, env: Env) {
-    // A link is already unusable at expiry. Allow ordinary writes 15 minutes
-    // to reuse its row before paying for a separate delete. Keep transactions
-    // short on the same primary that serves wallets and bound catch-up work.
+    // Leave 15 minutes for reuse after expiry. Finish both sweeps even if one fails.
     const cutoff = Date.now() - 15 * 60_000;
-    for (let batch = 0; batch < 200; batch++) {
-      const result = await pruneOldRows(env.ARTIFACT_STORE, cutoff);
-      if (!result.success) throw new Error("Artifact cleanup failed");
-      if (result.meta.changes === 0) break;
+    const jobs = [sweepArtifacts(env.ARTIFACT_STORE, cutoff)];
+    if (env.ARTIFACT_STORE_ENAM) jobs.push(sweepArtifacts(env.ARTIFACT_STORE_ENAM, cutoff));
+    for (const result of await Promise.allSettled(jobs)) {
+      if (result.status === "rejected") throw result.reason;
     }
   },
 
@@ -107,7 +113,10 @@ export default {
 
       const requestOrigin = mcpRequest.headers.get("origin");
       const handler = createMcpHandler(
-        () => createEkuboServer(env, url.origin, mcpRoute.protocols, mcpRoute.route),
+        () => createEkuboServer(
+          env, url.origin, mcpRoute.protocols, mcpRoute.route,
+          artifactWriter(env, request.cf?.continent),
+        ),
         {
           route: mcpRoute.route,
           allowedHostnames:

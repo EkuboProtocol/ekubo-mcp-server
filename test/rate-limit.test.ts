@@ -1,3 +1,4 @@
+import { artifactWriter } from "../src/artifact-database.js";
 import { describe, expect, it } from "bun:test";
 import { fakeArtifactStore } from "./fake-d1.js";
 import worker from "../src/index.js";
@@ -283,7 +284,7 @@ describe("Worker admission control", () => {
   it("limits every route, not only /mcp", async () => {
     const sustained = fakeLimiter(1);
     const env = { ...baseEnv, RATE_LIMITER: sustained.binding } satisfies Env;
-    const reference = await storeArtifact(env, "https://mcp.ekubo.org", {
+    const reference = await storeArtifact(artifactWriter(env), "https://mcp.ekubo.org", {
       artifactType: "token_list", body: { name: "fixture", tokens: [] },
     });
 

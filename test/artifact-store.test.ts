@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, setSystemTime, spyOn } from "bun:test"
 import { randomBytes } from "node:crypto";
 import { keccak256, stringToHex } from "viem";
 import type { Env } from "../src/core.js";
-import { MAX_RAW_BYTES, MAX_STORED_BYTES, pruneOldRows } from "../src/artifact-database.js";
+import { artifactWriter, MAX_RAW_BYTES, MAX_STORED_BYTES, pruneOldRows } from "../src/artifact-database.js";
 import {
   ARTIFACT_TTL_SECONDS,
   loadArtifact,
@@ -75,7 +75,7 @@ describe("artifact store", () => {
   it("replaces a top-level execution_plan with a fetchable reference envelope", async () => {
     const { env, store } = testEnv();
     const prepare = spyOn(store, "prepare");
-    const { value, replaced } = await referenceWalletArtifacts(env, ORIGIN, {
+    const { value, replaced } = await referenceWalletArtifacts(artifactWriter(env), ORIGIN, {
       action: "example",
       execution_plan: planFixture(),
     });
@@ -112,7 +112,7 @@ describe("artifact store", () => {
 
   it("replaces read_calls with a reference bound to the exact bytes", async () => {
     const { env, store } = testEnv();
-    const { value, replaced } = await referenceWalletArtifacts(env, ORIGIN, {
+    const { value, replaced } = await referenceWalletArtifacts(artifactWriter(env), ORIGIN, {
       action: "example",
       read_calls: readCallsFixture(),
     });
@@ -140,7 +140,7 @@ describe("artifact store", () => {
 
   it("rewrites every nested quote candidate plan independently", async () => {
     const { env } = testEnv();
-    const { value, replaced } = await referenceWalletArtifacts(env, ORIGIN, {
+    const { value, replaced } = await referenceWalletArtifacts(artifactWriter(env), ORIGIN, {
       quotes: [
         { execution: { execution_plan: planFixture("1") } },
         { execution: { execution_plan: planFixture("8453") } },
@@ -180,7 +180,7 @@ describe("artifact store", () => {
 
   it("rewrites nested read bundles and coexists with plan references", async () => {
     const { env } = testEnv();
-    const { value, replaced } = await referenceWalletArtifacts(env, ORIGIN, {
+    const { value, replaced } = await referenceWalletArtifacts(artifactWriter(env), ORIGIN, {
       execution_plan: planFixture(),
       pools: [
         { current_state_query: { read_calls: readCallsFixture("1") } },
@@ -226,7 +226,7 @@ describe("artifact store", () => {
       nested: { execution_plan: "not a plan" },
     };
     const { value, replaced } = await referenceWalletArtifacts(
-      env,
+      artifactWriter(env),
       ORIGIN,
       input,
     );
@@ -261,7 +261,7 @@ describe("artifact store", () => {
       not_an_object: { read_calls: "fetch these calls" },
     };
     const { value, replaced } = await referenceWalletArtifacts(
-      env,
+      artifactWriter(env),
       ORIGIN,
       input,
     );
@@ -275,7 +275,7 @@ describe("D1 artifact lifetime and integrity", () => {
   afterEach(() => setSystemTime());
 
   const issue = (env: Env, chainId = "1") =>
-    storeArtifact(env, ORIGIN, { artifactType: "execution_plan", body: planFixture(chainId) });
+    storeArtifact(artifactWriter(env), ORIGIN, { artifactType: "execution_plan", body: planFixture(chainId) });
   const idOf = (reference: ReferenceShape) => reference.url.slice(`${ORIGIN}/artifact/`.length);
 
   it("gives identical bodies independent lifetimes and reuses only expired rows", async () => {
@@ -387,7 +387,7 @@ describe("D1 artifact lifetime and integrity", () => {
   it("round-trips compressible Unicode JSON larger than the D1 row limit byte-for-byte", async () => {
     const { env, store } = testEnv();
     const body = { name: "プール✨".repeat(180_000), tokens: [] };
-    const ref = await storeArtifact(env, ORIGIN, { artifactType: "token_list", body });
+    const ref = await storeArtifact(artifactWriter(env), ORIGIN, { artifactType: "token_list", body });
     expect(ref.bytes).toBeGreaterThan(2_000_000);
     const row = store.sqlite.query<{ n: number }, []>("SELECT length(body) AS n FROM artifacts").get()!;
     expect(row.n).toBeLessThanOrEqual(MAX_STORED_BYTES);
@@ -404,7 +404,7 @@ describe("D1 artifact lifetime and integrity", () => {
       const { env, store } = testEnv();
       const prepare = spyOn(store, "prepare");
       const body = { name: name(), tokens: [] };
-      await expect(storeArtifact(env, ORIGIN, { artifactType: "token_list", body }))
+      await expect(storeArtifact(artifactWriter(env), ORIGIN, { artifactType: "token_list", body }))
         .rejects.toMatchObject({ code: "artifact_too_large" });
       expect(prepare).not.toHaveBeenCalled();
       expect(store.size).toBe(0);
@@ -427,7 +427,7 @@ describe("token list artifacts", () => {
         },
       ],
     };
-    const reference = await storeArtifact(env, ORIGIN, {
+    const reference = await storeArtifact(artifactWriter(env), ORIGIN, {
       artifactType: "token_list",
       body,
     });
@@ -452,11 +452,11 @@ describe("token list artifacts", () => {
 
   it("does not share an instruction with the other artifact types", async () => {
     const env = { ARTIFACT_STORE: fakeArtifactStore() } as unknown as Env;
-    const list = await storeArtifact(env, ORIGIN, {
+    const list = await storeArtifact(artifactWriter(env), ORIGIN, {
       artifactType: "token_list",
       body: { name: "L", tokens: [] },
     });
-    const plan = await storeArtifact(env, ORIGIN, {
+    const plan = await storeArtifact(artifactWriter(env), ORIGIN, {
       artifactType: "execution_plan",
       body: planFixture(),
     });

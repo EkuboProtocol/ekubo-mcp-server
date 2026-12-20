@@ -40,6 +40,7 @@ import { MCP_SERVER_VERSION } from "./version.js";
  * here keeps that contract in the type system instead of only in the comments.
  */
 type OptionalBindings =
+  | "ARTIFACT_STORE_ENAM"
   | "MCP_TOOL_ANALYTICS"
   | "RATE_LIMITER"
   | "RATE_LIMITER_BURST"

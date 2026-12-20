@@ -110,6 +110,50 @@ describe("prepare_transfers MCP endpoint", () => {
     expect(erc1155?.properties.data.description).toContain("defaults to empty");
   });
 
+  it("writes once per plan in the issuer's region and follows the link from any wallet", async () => {
+    const europe = testEnv();
+    const america = fakeArtifactStore({ replica: fakeArtifactStore({ isReplica: true }) });
+    const env = { ...europe, ARTIFACT_STORE_ENAM: america };
+    const args = input([{ kind: "native", recipient: RECIPIENT, amount: "10" }]);
+    const issue = async (continent?: string, bindings: TestEnv = env) =>
+      successfulContent(await callTransfers(args, bindings, continent)).execution_plan_reference as ArtifactReference;
+    const old = await issue("NA", europe);
+    const [north, south, eu, other, unknown] = await Promise.all([
+      issue("NA"), issue("SA"), issue("EU"), issue("AS"), issue(),
+    ]);
+    expect(america.size).toBe(2);
+    expect(europe.ARTIFACT_STORE.size).toBe(4);
+    expect(new Set([old, north, south, eu, other, unknown].map((ref) => ref.url)).size).toBe(6);
+
+    for (const ref of [old, north, south, eu, other, unknown]) {
+      const inAmerica = ref === north || ref === south;
+      expect(ref.url).toContain(inAmerica ? "/artifact/na_" : "/artifact/v2_");
+      const request = new Request(ref.url);
+      Object.defineProperty(request, "cf", { value: { continent: inAmerica ? "EU" : "NA" } });
+      const res = await worker.fetch(request, env as never, {} as ExecutionContext);
+      expect(res.status).toBe(200);
+      expect(keccak256(stringToHex(await res.text()))).toBe(ref.integrity.value);
+    }
+    // A replica miss is confirmed only by the issuing primary.
+    const swapped = north.url.replace("/na_", "/v2_");
+    const miss = await worker.fetch(new Request(swapped), env as never, {} as ExecutionContext);
+    expect(miss.status).toBe(404);
+    const unavailable = await worker.fetch(new Request(north.url), europe as never, {} as ExecutionContext);
+    expect(unavailable.status).toBe(503);
+  });
+
+  it("does not retry a failed regional write in another database", async () => {
+    const env = { ...testEnv(), ARTIFACT_STORE_ENAM: fakeArtifactStore() };
+    env.ARTIFACT_STORE_ENAM.sqlite.exec("DROP TABLE artifacts");
+    const args = input([{ kind: "native", recipient: RECIPIENT, amount: "10" }]);
+    const failed = await callTransfers(args, env, "NA");
+    expect(failed.result?.isError).toBe(true);
+    expect(JSON.stringify(failed)).not.toContain("/artifact/");
+    expect(env.ARTIFACT_STORE.size).toBe(0);
+    expect(successfulContent(await callTransfers(args, env, "EU")).execution_plan_ready).toBe(true);
+    expect(env.ARTIFACT_STORE.size).toBe(1);
+  });
+
   it("stores a verifiable exact plan for a mixed transfer batch", async () => {
     const env = testEnv();
     const result = await callTransfers(
@@ -780,26 +824,24 @@ describe("prepare_transfers MCP endpoint", () => {
   });
 });
 
-async function callTransfers(arguments_: unknown, env: TestEnv) {
-  const response = await worker.fetch(
-    new Request("https://mcp.ekubo.org/mcp", {
-      method: "POST",
-      headers: {
-        accept: "application/json, text/event-stream",
-        "content-type": "application/json",
-        origin: "https://mcp.ekubo.org",
-        "mcp-protocol-version": "2025-11-25",
-      },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "tools/call",
-        params: { name: "prepare_transfers", arguments: arguments_ },
-      }),
+async function callTransfers(arguments_: unknown, env: TestEnv, continent?: string) {
+  const request = new Request("https://mcp.ekubo.org/mcp", {
+    method: "POST",
+    headers: {
+      accept: "application/json, text/event-stream",
+      "content-type": "application/json",
+      origin: "https://mcp.ekubo.org",
+      "mcp-protocol-version": "2025-11-25",
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "prepare_transfers", arguments: arguments_ },
     }),
-    env as never,
-    {} as ExecutionContext,
-  );
+  });
+  if (continent) Object.defineProperty(request, "cf", { value: { continent } });
+  const response = await worker.fetch(request, env as never, {} as ExecutionContext);
   expect(response.status).toBe(200);
   return mcpJson(response) as Promise<Record<string, any>>;
 }

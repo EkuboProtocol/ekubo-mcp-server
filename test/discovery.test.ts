@@ -1,3 +1,4 @@
+import { artifactWriter } from "../src/artifact-database.js";
 import { uniswapTools } from "../src/uniswap/tools.js";
 import { fakeArtifactStore } from "./fake-d1.js";
 import { describe, expect, it, setSystemTime } from "bun:test";
@@ -916,7 +917,7 @@ describe("Worker discovery", () => {
         },
       ],
     };
-    const reference = await storeArtifact(env, "https://mcp.ekubo.org", {
+    const reference = await storeArtifact(artifactWriter(env), "https://mcp.ekubo.org", {
       artifactType: "read_calls",
       body: bundle,
     });
@@ -993,7 +994,7 @@ describe("Worker discovery", () => {
   it("sweeps expired rows in batches only after the 15-minute reuse window", async () => {
     const store = fakeArtifactStore();
     const bindings = { ...env, ARTIFACT_STORE: store };
-    const issue = () => storeArtifact(bindings, "https://mcp.ekubo.org", {
+    const issue = () => storeArtifact(artifactWriter(bindings), "https://mcp.ekubo.org", {
       artifactType: "token_list", body: { name: "fixture", tokens: [] },
     });
     const start = Date.UTC(2026, 0, 1);
@@ -1018,10 +1019,36 @@ describe("Worker discovery", () => {
     }
   });
 
+  it("finishes cleanup in both regions even when one primary fails", async () => {
+    const europe = fakeArtifactStore();
+    const america = fakeArtifactStore();
+    const bindings = { ...env, ARTIFACT_STORE: europe, ARTIFACT_STORE_ENAM: america };
+    const run = () => worker.scheduled({ cron: "*/5 * * * *", scheduledTime: Date.now(), noRetry() {} }, bindings);
+    const issue = (continent: string) => storeArtifact(artifactWriter(bindings, continent), "https://mcp.ekubo.org", {
+      artifactType: "token_list", body: { name: "fixture", tokens: [] },
+    });
+    try {
+      const start = Date.UTC(2026, 0, 1);
+      setSystemTime(start);
+      await Promise.all([issue("NA"), issue("EU")]);
+      setSystemTime(start + 76 * 60_000);
+      await run();
+      expect([europe.size, america.size]).toEqual([0, 0]);
+
+      await Promise.all(Array.from({ length: 101 }, () => issue("SA")));
+      setSystemTime(start + 152 * 60_000);
+      europe.sqlite.exec("DROP TABLE artifacts");
+      await expect(run()).rejects.toThrow();
+      expect(america.size).toBe(0);
+    } finally {
+      setSystemTime();
+    }
+  });
+
   it("returns a retryable 503 during D1 failures and serves the same URL after recovery", async () => {
     const store = fakeArtifactStore();
     const bindings = { ...env, ARTIFACT_STORE: store };
-    const ref = await storeArtifact(bindings, "https://mcp.ekubo.org", {
+    const ref = await storeArtifact(artifactWriter(bindings), "https://mcp.ekubo.org", {
       artifactType: "token_list", body: { name: "fixture", tokens: [] },
     });
     store.sqlite.exec("ALTER TABLE artifacts RENAME TO unavailable");

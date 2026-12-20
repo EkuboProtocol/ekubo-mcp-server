@@ -1,12 +1,22 @@
 import { Buffer } from "node:buffer";
 import { deflateRawSync, inflateRawSync } from "node:zlib";
-import { ServiceError } from "./core.js";
+import { type Env, ServiceError } from "./core.js";
 
 export const ARTIFACT_TTL_SECONDS = 3600;
 export const MAX_RAW_BYTES = 16 * 1024 * 1024;
 // D1 limits a whole row to 2,000,000 bytes. Leave room for its key and framing.
 export const MAX_STORED_BYTES = 1_900_000;
-const PREFIX = "v2_";
+
+type Stores = Pick<Env, "ARTIFACT_STORE" | "ARTIFACT_STORE_ENAM">;
+export type ArtifactWriter = { db: D1Database; prefix: "v2_" | "na_" };
+
+// Select once per MCP request. All pre-existing v2_ links belong to Europe.
+export function artifactWriter(env: Stores, continent?: unknown): ArtifactWriter {
+  if (env.ARTIFACT_STORE_ENAM && (continent === "NA" || continent === "SA")) {
+    return { db: env.ARTIFACT_STORE_ENAM, prefix: "na_" };
+  }
+  return { db: env.ARTIFACT_STORE, prefix: "v2_" };
+}
 
 // Reuse the oldest expired row in the same atomic statement as issuance.
 // The expiry prefix lets the primary key serve both queries without another
@@ -40,10 +50,11 @@ async function credentials(raw: Buffer<ArrayBuffer>, use: "encrypt" | "decrypt")
 }
 
 function parseId(id: string, now: number) {
-  if (!/^v2_[0-9a-zA-Z_-]{30}$/.test(id)) return null;
-  const raw = Buffer.from(id.slice(PREFIX.length), "base64url");
-  if (PREFIX + raw.toString("base64url") !== id) return null;
-  return raw.readUIntBE(0, 6) >= now ? raw : null;
+  const match = /^(v2_|na_)([0-9a-zA-Z_-]{30})$/.exec(id);
+  if (!match) return null;
+  const raw = Buffer.from(match[2], "base64url");
+  if (raw.toString("base64url") !== match[2] || raw.readUIntBE(0, 6) < now) return null;
+  return { prefix: match[1], raw };
 }
 
 function tooLarge() {
@@ -69,7 +80,7 @@ function unpack(bytes: Buffer) {
   return inflateRawSync(bytes.subarray(1), { maxOutputLength: MAX_RAW_BYTES }).toString("utf8");
 }
 
-export async function putArtifact(db: D1Database, bytes: Buffer) {
+export async function putArtifact({ db, prefix }: ArtifactWriter, bytes: Buffer) {
   const now = Date.now();
   const raw = Buffer.from(crypto.getRandomValues(new Uint8Array(22)));
   raw.writeUIntBE(now + ARTIFACT_TTL_SECONDS * 1000, 0, 6);
@@ -81,12 +92,16 @@ export async function putArtifact(db: D1Database, bytes: Buffer) {
   const body = Buffer.concat([iv, Buffer.from(ciphertext)]).toString("base64");
   const result = await db.prepare(WRITE_SQL).bind(clockKey(now), k, body).all<{ k: string }>();
   if (!result.success || result.results[0]?.k !== k) throw new Error("Artifact commit unconfirmed");
-  return PREFIX + raw.toString("base64url");
+  return prefix + raw.toString("base64url");
 }
 
-export async function getArtifact(db: D1Database, id: string) {
-  const raw = parseId(id, Date.now());
-  if (raw === null) return null;
+export async function getArtifact(env: Stores, id: string) {
+  const parsed = parseId(id, Date.now());
+  if (!parsed) return null;
+  const { prefix, raw } = parsed;
+  // A wallet can fetch from anywhere. Only the issuing database owns this ID.
+  const db = prefix === "na_" ? env.ARTIFACT_STORE_ENAM : env.ARTIFACT_STORE;
+  if (!db) throw new Error("Regional artifact database unavailable");
   const { k, key, additionalData } = await credentials(raw, "decrypt");
   // A link's bytes never change. A nearby replica can serve a hit, but a
   // missing row may be replication lag. Only the primary can confirm absence.
