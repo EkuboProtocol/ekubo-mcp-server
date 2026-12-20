@@ -115,6 +115,7 @@ import {
   referenceWalletArtifacts,
   storeArtifact,
 } from "./artifact-store.js";
+import { artifactWriter } from "./artifact-database.js";
 import { withWalletSupportNotices } from "./chain-support.js";
 import { observeToolCallback } from "./tool-analytics.js";
 import { MCP_SERVER_VERSION, MCP_TOOL_CATALOG_REVISION } from "./version.js";
@@ -2120,6 +2121,7 @@ export function createEkuboServer(
   origin = "https://mcp.ekubo.org",
   protocols: ReadonlySet<ProtocolSlug> = ALL_PROTOCOLS,
   analyticsRoute?: string,
+  writer = artifactWriter(env),
 ) {
   const only =
     protocols.size === 1
@@ -2194,7 +2196,7 @@ export function createEkuboServer(
       }
       try {
         const { value, replaced, chainIds } = await referenceWalletArtifacts(
-          env,
+          writer,
           origin,
           result.structuredContent,
         );
@@ -2337,7 +2339,7 @@ export function createEkuboServer(
         const complete = tokens.length <= limit;
         const entries = tokenListEntries(tokens.slice(0, limit));
         return {
-          token_list_reference: await storeArtifact(env, origin, {
+          token_list_reference: await storeArtifact(writer, origin, {
             artifactType: "token_list",
             body: { name: CANONICAL_TOKEN_LIST_NAME, tokens: entries },
           }),

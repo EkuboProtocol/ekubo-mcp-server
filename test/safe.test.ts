@@ -1,3 +1,4 @@
+import { artifactWriter } from "../src/artifact-database.js";
 import { describe, expect, it } from "bun:test";
 import { decodeFunctionData, encodeAbiParameters, parseAbi, keccak256, parseAbiParameters, stringToHex, concatHex, zeroAddress } from "viem";
 import { prepareSafeTransaction, safeTools, SAFE_ABI } from "../src/safe.js";
@@ -37,7 +38,7 @@ describe("Safe preparation", () => {
 
   it("stores typed data and read bundles as integrity-bound references", async () => {
     const env = { ARTIFACT_STORE: fakeArtifactStore() } as unknown as Env;
-    const { value, replaced } = await referenceWalletArtifacts(env, "https://mcp.ekubo.org", prepareSafeTransaction(input));
+    const { value, replaced } = await referenceWalletArtifacts(artifactWriter(env), "https://mcp.ekubo.org", prepareSafeTransaction(input));
     expect(replaced).toBe(2);
     const result = value as any;
     expect(result.typed_data_signature_request).toBeUndefined();

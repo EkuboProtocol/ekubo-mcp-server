@@ -1,3 +1,4 @@
+import { artifactWriter } from "../src/artifact-database.js";
 import { describe, expect, it } from "bun:test";
 import { createVM, type VM } from "@ethereumjs/vm";
 import { createAccount, createAddressFromString, bytesToHex, hexToBytes } from "@ethereumjs/util";
@@ -86,7 +87,7 @@ function transaction() {
 
 async function artifact(prepared: unknown) {
   const env = { ARTIFACT_STORE: fakeArtifactStore() } as unknown as Env;
-  const { value } = await referenceWalletArtifacts(env, "https://mcp.ekubo.org", prepared);
+  const { value } = await referenceWalletArtifacts(artifactWriter(env), "https://mcp.ekubo.org", prepared);
   const reference = (value as { typed_data_signature_request_reference: ArtifactReference }).typed_data_signature_request_reference;
   const body = (await loadArtifact(env, new URL(reference.url).pathname.slice("/artifact/".length)))!;
   return { reference, body };
@@ -129,7 +130,7 @@ function prepare(name: string, input: unknown) {
 async function executionData(f: Fixture, tx: ReturnType<typeof transaction>, signatures: string) {
   const prepared = prepare("prepare_safe_execution", { ...f, sender: stranger.address, transaction: tx, signatures });
   const env = { ARTIFACT_STORE: fakeArtifactStore() } as unknown as Env;
-  const { value } = await referenceWalletArtifacts(env, "https://mcp.ekubo.org", prepared);
+  const { value } = await referenceWalletArtifacts(artifactWriter(env), "https://mcp.ekubo.org", prepared);
   const readRef = (value as { read_calls_reference: ArtifactReference }).read_calls_reference;
   const readObject = await loadArtifact(env, new URL(readRef.url).pathname.slice("/artifact/".length));
   const reads = JSON.parse(readObject!) as { from: string; calls: { to: string; data: string }[] };

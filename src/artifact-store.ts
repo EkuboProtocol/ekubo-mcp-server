@@ -2,7 +2,7 @@ import { Buffer } from "node:buffer";
 import { keccak256 } from "viem";
 import { z } from "zod";
 import { type Env, ServiceError } from "./core.js";
-import { getArtifact, putArtifact } from "./artifact-database.js";
+import { type ArtifactWriter, getArtifact, putArtifact } from "./artifact-database.js";
 import { walletBatchEthCallInputSchema } from "./wallet-compatibility.js";
 
 export { ARTIFACT_TTL_SECONDS } from "./artifact-database.js";
@@ -70,7 +70,7 @@ const TOKEN_LIST_INSTRUCTION =
   "Pass this reference object unchanged as the reference argument of the wallet's propose-tokens tool (to suggest these names to its owner) or its get-balances tool (to read balances for these addresses), with no inline tokens; the wallet fetches and integrity-verifies the list itself. Do not fetch or restate the entries — writing out a thousand-token list costs roughly fifty thousand output tokens and this envelope costs a few hundred. A fetch 404 means the reference expired: re-run the tool that produced it.";
 
 export async function storeArtifact(
-  env: Env,
+  writer: ArtifactWriter,
   origin: string,
   artifact:
     | { artifactType: "execution_plan"; body: StorableExecutionPlan }
@@ -81,7 +81,7 @@ export async function storeArtifact(
   const body = Buffer.from(JSON.stringify(artifact.body));
   let id: string;
   try {
-    id = await putArtifact(env.ARTIFACT_STORE, body);
+    id = await putArtifact(writer, body);
   } catch (error) {
     if (error instanceof ServiceError) throw error;
     throw new ServiceError(
@@ -114,7 +114,7 @@ export async function loadArtifact(
   env: Env,
   id: string,
 ): Promise<string | null> {
-  return getArtifact(env.ARTIFACT_STORE, id);
+  return getArtifact(env, id);
 }
 
 /**
@@ -130,7 +130,7 @@ export async function loadArtifact(
  * content.
  */
 export async function referenceWalletArtifacts(
-  env: Env,
+  writer: ArtifactWriter,
   origin: string,
   value: unknown,
 ): Promise<{ value: unknown; replaced: number; chainIds: string[] }> {
@@ -148,14 +148,14 @@ export async function referenceWalletArtifacts(
         async ([key, entry]): Promise<[string, unknown]> => {
           if (key === "typed_data_signature_request" && isSignatureRequest(entry)) {
             replaced += 1;
-            return ["typed_data_signature_request_reference", await storeArtifact(env, origin, { artifactType: "typed_data_signature_request", body: entry })];
+            return ["typed_data_signature_request_reference", await storeArtifact(writer, origin, { artifactType: "typed_data_signature_request", body: entry })];
           }
           if (key === "execution_plan" && isExecutionPlan(entry)) {
             replaced += 1;
             chainIds.add(entry.chain_id);
             return [
               "execution_plan_reference",
-              await storeArtifact(env, origin, {
+              await storeArtifact(writer, origin, {
                 artifactType: "execution_plan",
                 body: entry,
               }),
@@ -166,7 +166,7 @@ export async function referenceWalletArtifacts(
             chainIds.add(String(entry.chain_id));
             return [
               "read_calls_reference",
-              await storeArtifact(env, origin, {
+              await storeArtifact(writer, origin, {
                 artifactType: "read_calls",
                 body: entry,
               }),
