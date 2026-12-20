@@ -2,7 +2,7 @@ import { describe, expect, it, spyOn } from "bun:test";
 import worker from "../src/index.js";
 import { derivePoolId } from "../src/pools.js";
 import { quoteJurisdiction } from "../src/token-restrictions.js";
-import { fakeArtifactStore } from "./fake-r2.js";
+import { fakeArtifactStore } from "./fake-d1.js";
 
 const env = {
   ARTIFACT_STORE: fakeArtifactStore(),
@@ -206,8 +206,12 @@ describe("jurisdiction metadata over the MCP endpoint (inform only, board EKU-87
         const quotes = result.structuredContent.quotes as { execution: Record<string, unknown> }[];
         expect(quotes[0]!.execution).toHaveProperty("execution_plan_reference");
         expect(quotes[0]!.execution).not.toHaveProperty("execution_plan");
-        const stored = [...env.ARTIFACT_STORE.entries.values()].map((entry) => JSON.parse(entry.value));
-        expect(stored.some((plan) => plan.extensions?.["ekubo.jurisdiction"]?.restricted_jurisdictions.includes("US"))).toBe(true);
+        const reference = quotes[0]!.execution.execution_plan_reference as { url: string };
+        const plan = await worker.fetch(new Request(reference.url), env, context);
+        expect(plan.status).toBe(200);
+        expect(await plan.json()).toMatchObject({
+          extensions: { "ekubo.jurisdiction": { restricted_jurisdictions: expect.arrayContaining(["US"]) } },
+        });
       }
     } finally {
       mockedFetch.mockRestore();

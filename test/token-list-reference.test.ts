@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { keccak256, stringToHex } from "viem";
-import { fakeArtifactStore } from "./fake-r2.js";
+import { fakeArtifactStore } from "./fake-d1.js";
 import worker from "../src/index.js";
 
 const env = {

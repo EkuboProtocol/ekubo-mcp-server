@@ -1,7 +1,7 @@
 import { describe, expect, it, spyOn } from "bun:test";
 import worker from "../src/index.js";
 import { bundledToolCatalog } from "../src/server.js";
-import { fakeArtifactStore } from "./fake-r2.js";
+import { fakeArtifactStore } from "./fake-d1.js";
 
 const env = {
   ARTIFACT_STORE: fakeArtifactStore(),

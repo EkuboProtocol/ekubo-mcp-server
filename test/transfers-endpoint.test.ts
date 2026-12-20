@@ -12,7 +12,7 @@ import {
 import worker from "../src/index.js";
 import { MAX_TRANSFERS_PER_PLAN } from "../src/transfers.js";
 import { walletExecutionPlanSchema } from "../src/wallet-compatibility.js";
-import { fakeArtifactStore } from "./fake-r2.js";
+import { fakeArtifactStore } from "./fake-d1.js";
 
 const SENDER = "0x1111111111111111111111111111111111111111";
 const LETTER_SENDER = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -817,7 +817,7 @@ async function expectInvalid(arguments_: unknown, path: string) {
   const message = result.result?.content?.[0]?.text;
   expect(message).toContain("Input validation error");
   expect(message).toContain(path);
-  expect(env.ARTIFACT_STORE.entries.size).toBe(0);
+  expect(env.ARTIFACT_STORE.size).toBe(0);
 }
 
 async function fetchArtifact(reference: ArtifactReference, env: TestEnv) {

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { decodeFunctionData, getAddress, parseAbi } from "viem";
 import worker from "../src/index.js";
-import { fakeArtifactStore } from "./fake-r2.js";
+import { fakeArtifactStore } from "./fake-d1.js";
 import bigListing from "./fixtures/curve-pools-big.json";
 import baseApys from "./fixtures/curve-base-apys.json";
 
@@ -44,6 +44,7 @@ const context = {} as ExecutionContext;
 type Json = Record<string, any>;
 
 async function call(name: string, args: Json) {
+  const storedBefore = store.size;
   const response = await worker.fetch(
     new Request("https://mcp.ekubo.org/mcp/curve", {
       method: "POST",
@@ -58,16 +59,12 @@ async function call(name: string, args: Json) {
   const data = text.startsWith("{") ? text : text.split("\n").find((line) => line.startsWith("data:"))!.slice(5);
   const body = JSON.parse(data) as Json;
   expect(body.error).toBeUndefined();
+  if (body.result.isError) expect(store.size).toBe(storedBefore);
   return body.result as Json;
 }
 
 async function artifact(reference: Json) {
   return (await (await worker.fetch(new Request(reference.url), env, context)).json()) as Json;
-}
-
-/** Execution plans in the store; read bundles are stored too and are told apart by their steps. */
-function storedPlans() {
-  return [...store.entries.values()].filter((entry) => entry.value.includes('"ordered_steps"')).length;
 }
 
 let requested: string[] = [];
@@ -93,12 +90,11 @@ function expectRefused(result: Json, code: string) {
   expect(result.isError).toBe(true);
   expect(result.structuredContent.error.code).toBe(code);
   expect(result.structuredContent.execution_plan_reference).toBeUndefined();
-  expect(storedPlans()).toBe(0);
   return result.structuredContent.error as Json;
 }
 
 let spy: ReturnType<typeof spyOn> | undefined;
-beforeEach(() => store.entries.clear());
+beforeEach(() => store.clear());
 afterEach(() => {
   spy?.mockRestore();
   spy = undefined;
@@ -206,7 +202,7 @@ describe("F2: no plan is issued without a matching on-chain confirmation", () =>
     spy = listing();
     const result = (await call("prepare_curve_deposit", { ...deposit, confirmation: PYUSD_CONFIRMED })).structuredContent;
     expect(result.execution_plan_ready).toBe(true);
-    expect(storedPlans()).toBe(1);
+    expect((await artifact(result.execution_plan_reference)).ordered_steps).toBeArray();
   });
 });
 
@@ -277,7 +273,7 @@ describe("F4: every plan carries a positive minimum", () => {
       expect(result.isError).toBe(true);
       expect(result.content[0].text).toContain("slippage_bps");
       expect(requested).toEqual([]);
-      expect(store.entries.size).toBe(0);
+      expect(store.size).toBe(0);
     });
   }
 

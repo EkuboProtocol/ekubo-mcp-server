@@ -66,10 +66,12 @@
   "analytics_engine_datasets": [
     { "binding": "MCP_TOOL_ANALYTICS", "dataset": "mcp_tool_usage_prod_v1" }
   ],
-  "r2_buckets": [
+  "triggers": { "crons": ["*/5 * * * *"] },
+  "d1_databases": [
     {
       "binding": "ARTIFACT_STORE",
-      "bucket_name": "mcp-artifacts"
+      "database_name": "mcp-artifacts",
+      "database_id": "3b8ecfb6-877b-40da-92f2-0a91b64813e2"
     }
   ],
   // Per-caller budgets. The endpoint is unauthenticated, so the caller is an

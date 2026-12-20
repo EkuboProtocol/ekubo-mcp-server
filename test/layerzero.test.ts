@@ -1,5 +1,5 @@
 import { informationalOutputSchemas } from "../src/informational-output-schemas.js";
-import { fakeArtifactStore } from "./fake-r2.js";
+import { fakeArtifactStore } from "./fake-d1.js";
 import { describe, expect, it } from "bun:test";
 import { decodeFunctionData, encodeFunctionData, erc20Abi, maxUint256 } from "viem";
 import { planStepKinds, planTargets, planTransactions } from "./plan-helpers.js";

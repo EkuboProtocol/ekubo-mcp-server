@@ -1,4 +1,4 @@
-import { fakeArtifactStore } from "./fake-r2.js";
+import { fakeArtifactStore } from "./fake-d1.js";
 import { describe, expect, it } from "bun:test";
 import {
   planStepKinds,

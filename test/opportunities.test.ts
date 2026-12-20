@@ -3,7 +3,7 @@ import type { Env } from "../src/core.js";
 import worker from "../src/index.js";
 import { getLiquidityOpportunities } from "../src/opportunities.js";
 import { derivePoolId } from "../src/pools.js";
-import { fakeArtifactStore } from "./fake-r2.js";
+import { fakeArtifactStore } from "./fake-d1.js";
 
 const env = {
   ARTIFACT_STORE: fakeArtifactStore(),

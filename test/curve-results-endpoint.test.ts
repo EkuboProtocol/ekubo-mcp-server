@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { decodeFunctionData, encodeAbiParameters, getAddress, keccak256, parseAbi, stringToHex, zeroAddress } from "viem";
 import worker from "../src/index.js";
-import { fakeArtifactStore } from "./fake-r2.js";
+import { fakeArtifactStore } from "./fake-d1.js";
 import bigListing from "./fixtures/curve-pools-big.json";
 import allExtra from "./fixtures/curve-pools-all-extra.json";
 import baseApys from "./fixtures/curve-base-apys.json";
@@ -105,8 +105,10 @@ async function rpc(method: string, params: Json = {}) {
 }
 
 async function call(name: string, args: Json) {
+  const storedBefore = store.size;
   const body = await rpc("tools/call", { name, arguments: args });
   expect(body.error).toBeUndefined();
+  if (body.result.isError) expect(store.size).toBe(storedBefore);
   return body.result as Json;
 }
 
@@ -126,7 +128,7 @@ function curveApi() {
   }) as typeof fetch);
 }
 
-beforeEach(() => store.entries.clear());
+beforeEach(() => store.clear());
 afterEach(() => {
   fetchSpy?.mockRestore();
   fetchSpy = undefined;
@@ -169,10 +171,6 @@ function stepsOf(result: Json) {
 
 function decode(step: Json, abi: string[]) {
   return decodeFunctionData({ abi: parseAbi(abi) as never, data: step.transaction.data }) as Json;
-}
-
-function storedPlans() {
-  return [...store.entries.values()].filter((entry) => entry.value.includes('"ordered_steps"')).length;
 }
 
 function failedChecks(result: Json) {
@@ -283,7 +281,6 @@ describe("prepare_curve_deposit with results", () => {
     curveApi();
     const result = await twoCalls("prepare_curve_deposit", args, { ...stableState(), quoted_lp_amount: word.uint(0n) });
     expect(result.structuredContent.error).toMatchObject({ code: "invalid_quote", details: { argument: "quoted_lp_amount" } });
-    expect(storedPlans()).toBe(0);
   });
 
   for (const [label, override, expected] of [
@@ -304,7 +301,6 @@ describe("prepare_curve_deposit with results", () => {
       const result = await twoCalls("prepare_curve_deposit", args, { ...stableState(), quoted_lp_amount: word.uint(quoted), ...override });
       expect(failedChecks(result)).toEqual(expected as unknown as Json[]);
       expect(result.structuredContent.error.message).toContain("Nothing was prepared");
-      expect(storedPlans()).toBe(0);
     });
   }
 
@@ -328,7 +324,6 @@ describe("prepare_curve_deposit with results", () => {
       { call_id: "pool_a", reason: "missing from results" },
       { call_id: "quoted_lp_amount", reason: "the call failed in the wallet" },
     ]);
-    expect(storedPlans()).toBe(0);
   });
 
   it("refuses duplicate ids", async () => {
@@ -419,7 +414,6 @@ describe("gauge and claim tools with results", () => {
     curveApi();
     const result = await twoCalls("prepare_curve_gauge_stake", { pool: PYUSD_POOL, sender: SENDER, amount: "all" }, { ...stableState(), lp_balance: word.uint(0n) });
     expect(result.structuredContent.error).toMatchObject({ code: "nothing_to_stake", details: { argument: "amount", retryable: false } });
-    expect(storedPlans()).toBe(0);
   });
 
   it('refuses amount "all" when the lp_balance read failed', async () => {
@@ -427,7 +421,6 @@ describe("gauge and claim tools with results", () => {
     const result = await twoCalls("prepare_curve_gauge_stake", { pool: PYUSD_POOL, sender: SENDER, amount: "all" }, stableState());
     expect(result.structuredContent.error).toMatchObject({ code: "curve_read_failed" });
     expect(result.structuredContent.error.details.unreadable).toEqual([{ call_id: "lp_balance", reason: "the call failed in the wallet" }]);
-    expect(storedPlans()).toBe(0);
   });
 
   it('refuses amount "all" with legacy confirmation, and "all" for an unstake, before any upstream call', async () => {
@@ -467,7 +460,6 @@ describe("gauge and claim tools with results", () => {
     const rewards = { reward_count: word.uint(9n), ...Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`reward_token_${i}`, word.address(YB)])) };
     const result = await twoCalls("prepare_curve_rewards_claim", { pool: PYUSD_POOL, sender: SENDER }, { ...stableState(), ...rewards });
     expect(failedChecks(result)).toEqual([{ call_id: "reward_count", expected: { at_most: "8" }, actual: "9" }]);
-    expect(storedPlans()).toBe(0);
   });
 
   it("confirms a pool without a gauge from the zero factory record", async () => {

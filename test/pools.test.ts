@@ -1,5 +1,5 @@
 import { informationalOutputSchemas } from "../src/informational-output-schemas.js";
-import { fakeArtifactStore } from "./fake-r2.js";
+import { fakeArtifactStore } from "./fake-d1.js";
 import { describe, expect, it, mock } from "bun:test";
 import { encodeAbiParameters, keccak256 } from "viem";
 import type { Env } from "../src/core.js";

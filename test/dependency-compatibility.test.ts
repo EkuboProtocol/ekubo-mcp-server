@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, setSystemTime } from "bun:
 import { keccak256, stringToHex } from "viem";
 import { AbiCoder, Interface } from "ethers";
 import worker from "../src/index.js";
-import { fakeArtifactStore } from "./fake-r2.js";
+import { fakeArtifactStore } from "./fake-d1.js";
 import { dependencyFixtureNow, dependencyPlanCases, dependencyQuoteCases, dependencyV4PlanCases } from "./dependency-cases.js";
 import golden from "./fixtures/dependency-compatibility.json";
 import v4Golden from "./fixtures/dependency-v4-compatibility.json";

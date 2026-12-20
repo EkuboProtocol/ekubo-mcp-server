@@ -1,7 +1,7 @@
 import { expect, it, spyOn } from "bun:test";
 import worker from "../src/index.js";
 import { observeToolCallback } from "../src/tool-analytics.js";
-import { fakeArtifactStore } from "./fake-r2.js";
+import { fakeArtifactStore } from "./fake-d1.js";
 
 const env = {
   ARTIFACT_STORE: fakeArtifactStore(),
@@ -98,21 +98,28 @@ it("covers the separately registered identity tool without recording wallet inpu
   }
 });
 
-it("records artifact conversion exceptions without altering the MCP error", async () => {
+it("records storage failures as retryable tool errors without leaking backend details", async () => {
   const { points, bindings } = recordingBinding();
   const request = call(16, "prepare_transfers", {
     chain_id: "8453", sender: token0,
     transfers: [{ kind: "native", recipient: token1, amount: "1" }],
   });
   const ARTIFACT_STORE = fakeArtifactStore();
-  const put = spyOn(ARTIFACT_STORE, "put").mockRejectedValue(new Error("private-storage-marker"));
+  const prepare = spyOn(ARTIFACT_STORE, "prepare").mockImplementation(() => {
+    throw new Error("private-storage-marker");
+  });
   const path = "/mcp/ekubo";
   const enabled = await post(path, request, { ...bindings, ARTIFACT_STORE });
   expect(enabled).toEqual(await post(path, request, { ...env, ARTIFACT_STORE }));
-  expect(put).toHaveBeenCalledTimes(2);
+  expect(prepare).toHaveBeenCalledTimes(2);
+  expect(enabled.messages[0].result).toMatchObject({
+    isError: true,
+    structuredContent: { error: { code: "artifact_store_unavailable", details: { retryable: true } } },
+  });
+  expect(JSON.stringify(enabled)).not.toContain("private-storage-marker");
   expect(points).toEqual([{
     indexes: ["ekubo:prepare_transfers"],
-    blobs: [path, "ekubo", "prepare_transfers", "exception"],
+    blobs: [path, "ekubo", "prepare_transfers", "tool_error"],
     doubles: [expect.any(Number)],
   }]);
 });

@@ -1,4 +1,4 @@
-import { fakeArtifactStore } from "./fake-r2.js";
+import { fakeArtifactStore } from "./fake-d1.js";
 import { afterEach, describe, expect, it, setSystemTime } from "bun:test";
 import { fixedSqrtRatioToFloat } from "@ekubo/sdk";
 import { YUL_ROUTER_ADDRESS } from "../src/yul-router.js";

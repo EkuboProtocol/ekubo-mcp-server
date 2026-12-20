@@ -13,7 +13,7 @@ import {
   type AbiParameter,
 } from "viem";
 import worker from "../src/index.js";
-import { fakeArtifactStore } from "./fake-r2.js";
+import { fakeArtifactStore } from "./fake-d1.js";
 import bigListing from "./fixtures/curve-pools-big.json";
 import allExtra from "./fixtures/curve-pools-all-extra.json";
 import baseApys from "./fixtures/curve-base-apys.json";
@@ -147,7 +147,7 @@ function curveApi() {
   }) as typeof fetch);
 }
 
-beforeEach(() => store.entries.clear());
+beforeEach(() => store.clear());
 afterEach(() => {
   fetchSpy?.mockRestore();
   fetchSpy = undefined;

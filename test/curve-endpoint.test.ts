@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, setSystemTime, spyOn } from "bun:test";
 import { decodeFunctionData, getAddress, keccak256, parseAbi, stringToHex } from "viem";
 import worker from "../src/index.js";
-import { fakeArtifactStore } from "./fake-r2.js";
+import { fakeArtifactStore } from "./fake-d1.js";
 import bigListing from "./fixtures/curve-pools-big.json";
 import allExtra from "./fixtures/curve-pools-all-extra.json";
 import baseApys from "./fixtures/curve-base-apys.json";
@@ -151,7 +151,7 @@ function decoded(entry: Json | undefined, abi: typeof factoryAbi | typeof poolAb
 }
 
 let fetchSpy: ReturnType<typeof spyOn> | undefined;
-beforeEach(() => store.entries.clear());
+beforeEach(() => store.clear());
 afterEach(() => {
   fetchSpy?.mockRestore();
   fetchSpy = undefined;
@@ -380,7 +380,7 @@ describe("get_curve_pool", () => {
       expect(error.message).toContain("get_curve_pools");
       expect(error.details.pool).toBe(pool);
       expect(error.details.supported_types).toHaveLength(2);
-      expect(store.entries.size).toBe(0);
+      expect(store.size).toBe(0);
     });
   }
 
@@ -495,7 +495,7 @@ describe("Curve input and upstream errors", () => {
       const result = await call(name, { pool: PYUSD_POOL, owner: OWNER });
       expect(result.isError).toBe(true);
       expect(result.structuredContent.error).toMatchObject({ code: "upstream_timeout", details: { retryable: true } });
-      expect(store.entries.size).toBe(0);
+      expect(store.size).toBe(0);
     });
   }
 

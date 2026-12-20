@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { fakeArtifactStore } from "./fake-r2.js";
+import { fakeArtifactStore } from "./fake-d1.js";
 import worker from "../src/index.js";
 import openapi from "../openapi.json";
 import { bundledToolCatalog, hostedToolCatalog, publicToolCatalog, serverInstructions } from "../src/server.js";

@@ -3,7 +3,7 @@ import { Interface, keccak256, toUtf8Bytes } from "ethers";
 import worker from "../src/index.js";
 import { ARTIFACT_TTL_SECONDS } from "../src/artifact-store.js";
 import { MORPHO_VAULT_V2_CATALOG } from "../src/morpho.js";
-import { fakeArtifactStore } from "./fake-r2.js";
+import { fakeArtifactStore } from "./fake-d1.js";
 
 const sender = "0x1111111111111111111111111111111111111111";
 const recipient = "0x2222222222222222222222222222222222222222";
@@ -64,7 +64,7 @@ async function fetchPlan(result: Json) {
 }
 
 describe("Morpho dependency compatibility through MCP", () => {
-  beforeEach(() => { setSystemTime(new Date(now)); store.entries.clear(); });
+  beforeEach(() => { setSystemTime(new Date(now)); store.clear(); });
   afterEach(() => { setSystemTime(); });
 
   for (const vault of MORPHO_VAULT_V2_CATALOG) {
@@ -124,7 +124,7 @@ describe("Morpho dependency compatibility through MCP", () => {
         const result = await call("prepare_morpho_vault_deposit", { ...input, ...overrides });
         expect(result.isError).toBe(true);
         expect(result.content[0].text.length).toBeGreaterThan(0);
-        expect(store.entries.size).toBe(0);
+        expect(store.size).toBe(0);
         expect(network).not.toHaveBeenCalled();
       } finally { network.mockRestore(); }
     });

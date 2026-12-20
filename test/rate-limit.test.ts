@@ -1,7 +1,8 @@
 import { describe, expect, it } from "bun:test";
-import { fakeArtifactStore } from "./fake-r2.js";
+import { fakeArtifactStore } from "./fake-d1.js";
 import worker from "../src/index.js";
 import type { Env } from "../src/core.js";
+import { storeArtifact } from "../src/artifact-store.js";
 import { publicToolCatalog } from "../src/server.js";
 import {
   chargeForMcpBody,
@@ -282,10 +283,12 @@ describe("Worker admission control", () => {
   it("limits every route, not only /mcp", async () => {
     const sustained = fakeLimiter(1);
     const env = { ...baseEnv, RATE_LIMITER: sustained.binding } satisfies Env;
-    const paths = ["/", "/artifact/00000000-0000-4000-8000-000000000000"];
+    const reference = await storeArtifact(env, "https://mcp.ekubo.org", {
+      artifactType: "token_list", body: { name: "fixture", tokens: [] },
+    });
 
     const first = await worker.fetch(
-      new Request(`https://mcp.ekubo.org${paths[0]}`, {
+      new Request("https://mcp.ekubo.org/", {
         headers: { "cf-connecting-ip": "203.0.113.7" },
       }),
       env,
@@ -294,7 +297,7 @@ describe("Worker admission control", () => {
     expect(first.status).toBe(200);
 
     const second = await worker.fetch(
-      new Request(`https://mcp.ekubo.org${paths[1]}`, {
+      new Request(reference.url, {
         headers: { "cf-connecting-ip": "203.0.113.7" },
       }),
       env,

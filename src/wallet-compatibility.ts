@@ -1,6 +1,8 @@
 import { getAddress, isAddress } from "viem";
 import { z } from "zod";
 
+// Wallet fetches may include the full ABI and decoded arguments for every call.
+export const MAX_WALLET_ARTIFACT_BYTES = 524_288;
 
 const decimalQuantity = z.string().regex(/^(0|[1-9][0-9]*)$/).refine(
   (value) => BigInt(value) < 1n << 256n,

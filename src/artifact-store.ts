@@ -1,9 +1,11 @@
-import { keccak256, stringToHex } from "viem";
+import { Buffer } from "node:buffer";
+import { keccak256 } from "viem";
 import { z } from "zod";
-import type { Env } from "./core.js";
+import { type Env, ServiceError } from "./core.js";
+import { getArtifact, putArtifact } from "./artifact-database.js";
 import { walletBatchEthCallInputSchema } from "./wallet-compatibility.js";
 
-export const ARTIFACT_TTL_SECONDS = 3600;
+export { ARTIFACT_TTL_SECONDS } from "./artifact-database.js";
 
 export type ArtifactType = "execution_plan" | "read_calls" | "token_list" | "typed_data_signature_request";
 
@@ -76,18 +78,27 @@ export async function storeArtifact(
     | { artifactType: "token_list"; body: StorableTokenList }
     | { artifactType: "typed_data_signature_request"; body: Record<string, unknown> },
 ): Promise<ArtifactReference> {
-  const body = JSON.stringify(artifact.body);
-  const id = crypto.randomUUID();
-  await env.ARTIFACT_STORE.put(`artifact/${id}`, body);
+  const body = Buffer.from(JSON.stringify(artifact.body));
+  let id: string;
+  try {
+    id = await putArtifact(env.ARTIFACT_STORE, body);
+  } catch (error) {
+    if (error instanceof ServiceError) throw error;
+    throw new ServiceError(
+      "artifact_store_unavailable",
+      "Could not store the wallet payload. Retry the tool shortly to obtain a fresh reference.",
+      { retryable: true },
+    );
+  }
   return {
     kind: "artifact_reference",
     artifact_type: artifact.artifactType,
     url: `${origin}/artifact/${id}`,
     integrity: {
       algorithm: "keccak256",
-      value: keccak256(stringToHex(body)),
+      value: keccak256(body),
     },
-    bytes: new TextEncoder().encode(body).length,
+    bytes: body.length,
     instruction: INSTRUCTIONS[artifact.artifactType],
   };
 }
@@ -103,16 +114,7 @@ export async function loadArtifact(
   env: Env,
   id: string,
 ): Promise<string | null> {
-  const object = await env.ARTIFACT_STORE.get(`artifact/${id}`);
-  if (object === null) return null;
-  // R2 has no per-object TTL, so expiry is enforced here against the upload
-  // timestamp this same server wrote; a lifecycle rule handles physical
-  // deletion later. Serving nothing past the advertised window keeps the
-  // "404 means re-run the producer" contract deterministic.
-  if (Date.now() - object.uploaded.getTime() > ARTIFACT_TTL_SECONDS * 1000) {
-    return null;
-  }
-  return object.text();
+  return getArtifact(env.ARTIFACT_STORE, id);
 }
 
 /**

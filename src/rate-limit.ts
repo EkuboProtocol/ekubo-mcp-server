@@ -69,7 +69,7 @@ const METERED_TOOLS = new Set([
  *
  * The scale is anchored at 1 = one cached-ish `prod-api` read. Everything else
  * is priced relative to that by the load it actually creates: how many
- * upstream requests it fans out to, whether it writes an artifact to R2,
+ * upstream requests it fans out to, whether it writes a wallet artifact,
  * whether it pays a third party, and how long it can hold a Worker invocation
  * open. Tools absent from this table are priced by `defaultToolCost`, which is
  * never free — a tool added later without a deliberate entry here should be
@@ -222,7 +222,7 @@ function toolCallName(message: unknown): string | null {
 
 /**
  * Draw one request from the two request-level budgets. Applies to every route
- * the Worker serves, not just `/mcp`: a stored-artifact fetch costs an R2 read
+ * the Worker serves, not just `/mcp`: a stored-artifact fetch costs a D1 read
  * and `/tools` rebuilds the catalog, so neither is free to hammer.
  *
  * Those are also the routes where this actually bites, because every one of
