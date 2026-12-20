@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { decodeFunctionData, encodeFunctionData, erc20Abi, keccak256, parseAbi, stringToHex } from "viem";
-import { encodeRoutes, YUL_ROUTER_ADDRESS } from "../src/yul-router.js";
+import { encodeRoutes, YUL_ROUTER_ABI, YUL_ROUTER_ADDRESS } from "../src/yul-router.js";
+import { LIMIT_ORDER_BOOK, LIMIT_ORDER_LENS, LIMIT_ORDER_MANAGER, LIMIT_ORDER_MANAGER_ABI } from "../src/limit-order-common.js";
 import worker from "../src/index.js";
 import { derivePoolId } from "../src/pools.js";
 import { ARTIFACT_TTL_SECONDS } from "../src/artifact-store.js";
@@ -1292,5 +1293,216 @@ describe("retired HyperRouter tools are gone from every endpoint", () => {
     expect(
       decodeFunctionData({ abi: erc20Abi, data: transaction.data }),
     ).toEqual({ functionName: "approve", args: [HYPER_ROUTER_V2, 0n] });
+  });
+});
+
+describe("Ekubo EVM limit orders at the wallet boundary", () => {
+  const path = "/mcp/ekubo";
+  const pair = { chain_id: "0x2105", sell_token: NATIVE, buy_token: USDC_BASE };
+  const terms = { ...pair, sell_amount: "10000", level: 0 };
+  const place = { ...terms, sender: OWNER, best_opposing_level: null };
+  const quote = { specified_token: NATIVE, calculated_token: USDC_BASE, specified_amount: "6000", calculated_amount: "6000" };
+  const fill = { ...terms, sender: OWNER, start_level: 0, quote_result: quote };
+  const order = { ...pair, token_id: UINT256_MAX };
+  const indexed = {
+    id: UINT256_MAX, book: LIMIT_ORDER_BOOK, manager: LIMIT_ORDER_MANAGER, token0: NATIVE, token1: USDC_BASE, is_token1: false,
+  };
+  const names = [
+    "get_limit_order_book", "list_limit_orders", "get_limit_order", "quote_limit_order", "quote_limit_order_fill",
+    "prepare_limit_order", "prepare_limit_order_fill", "prepare_limit_order_cancel", "prepare_limit_order_collection",
+  ];
+
+  async function artifact(ref: Json, type: "read_calls" | "execution_plan") {
+    expect(ref).toMatchObject({ kind: "artifact_reference", artifact_type: type, integrity: { algorithm: "keccak256" } });
+    const response = await fetchArtifact(ref.url);
+    expect(response.status).toBe(200);
+    const body = await response.text();
+    expect(new TextEncoder().encode(body).length).toBe(ref.bytes);
+    expect(keccak256(stringToHex(body))).toBe(ref.integrity.value);
+    return JSON.parse(body);
+  }
+
+  async function success(name: string, args: Json) {
+    const result = await callTool(path, name, args);
+    expect(result.isError, result.content[0]?.text).not.toBe(true);
+    return googleTextResult(result);
+  }
+
+  it("discovers all nine tools on the core, bundled and combined endpoints", async () => {
+    for (const endpoint of ["/mcp", path, "/mcp?protocols=ekubo+uniswap"]) {
+      const tools = (await listTools(endpoint)).filter((tool) => names.includes(tool.name));
+      expect(tools.map((tool) => tool.name)).toEqual(names);
+      for (const tool of tools) {
+        expect(tool.inputSchema.required).toContain("chain_id");
+        expect(tool.outputSchema?.type).toBe("object");
+        expect(tool.annotations?.readOnlyHint).toBe(true);
+      }
+      const result = await callTool(endpoint, "quote_limit_order", { ...pair, sell_amount: "10", min_buy_amount: "10" });
+      expect(googleTextResult(result)).toMatchObject({ chain_id: "8453", level: 0, full_fill_buy_amount: "10" });
+    }
+    const advanced = await listTools("/mcp/ekubo-advanced");
+    expect(advanced.some((tool) => names.includes(tool.name))).toBe(false);
+  });
+
+  it("prices a ticket, reads both sides and quotes a partial fill without preparing a transaction", async () => {
+    const lookup = await success("quote_limit_order", { ...pair, min_buy_amount: "10000", level: 0 });
+    expect(lookup).toMatchObject({ sell_amount: "10000", next_tool: "get_limit_order_book", side: "ask" });
+    const book = await success("get_limit_order_book", pair);
+    expect(book).toMatchObject({ whole_range: true, depth: 8 });
+    expect(book.read_calls).toBeUndefined();
+    const depth = await artifact(book.read_calls_reference, "read_calls");
+    expect(depth.calls).toHaveLength(30);
+    expect(depth.calls[0]).toMatchObject({ to: LIMIT_ORDER_LENS, id: book.ask_call_ids[0] });
+    expect(depth.calls[15].id).toBe(book.bid_call_ids[0]);
+    const crossed = await success("quote_limit_order", { ...terms, best_opposing_level: 0 });
+    expect(crossed).toMatchObject({ next_tool: "quote_limit_order_fill", start_level: 0 });
+    const query = await success("quote_limit_order_fill", { ...terms, start_level: 0 });
+    expect(query.execution_plan_reference).toBeUndefined();
+    const reads = await artifact(query.read_calls_reference, "read_calls");
+    expect(reads).toMatchObject({ chain_id: "8453", block_parameter: "pending" });
+    expect(reads.calls).toHaveLength(1);
+    expect(reads.calls[0]).toMatchObject({ id: "fill", to: YUL_ROUTER_ADDRESS, decode: { function_name: "quote" } });
+    const [route] = decodeFunctionData({ abi: YUL_ROUTER_ABI, data: reads.calls[0].data }).args;
+    expect(route.slice(-2)).toBe("01");
+    expect(route.slice(0, 6)).toBe("0x0000");
+    expect(query.jurisdiction.assets.map((asset: Json) => asset.side)).toEqual(["sell", "buy"]);
+  });
+
+  it("hands off only the quoted sale, enforces the minimum, and leaves the rest unspent", async () => {
+    const built = await success("prepare_limit_order_fill", { ...fill, min_buy_amount: "10000" });
+    expect(built.details).toMatchObject({
+      sell_amount: "6000", minimum_buy_amount: "6000", remaining_sell_amount: "4000", recipient: OWNER,
+    });
+    expect(built.onchain_validation.exact_transaction_simulation_required).toBe(true);
+    await artifact(built.onchain_validation.read_calls_reference, "read_calls");
+    const plan = await artifact(built.execution_plan_reference, "execution_plan");
+    expect(plan.ordered_steps).toHaveLength(1);
+    const tx = plan.ordered_steps[0].transaction;
+    expect(tx).toMatchObject({ from: OWNER, to: YUL_ROUTER_ADDRESS, value: "6000" });
+    expect(tx.data.slice(-2)).toBe("00");
+    expect(tx.data.slice(0, 6)).toBe("0x0300");
+    expect(BigInt("0x" + tx.data.slice(86, 118))).toBe(6000n);
+    expect(built.details.deadline).toBeGreaterThan(Math.floor(Date.now() / 1000));
+    const empty = { ...quote, specified_amount: "0", calculated_amount: "0" };
+    const resting = await success("prepare_limit_order", { ...place, best_opposing_level: 0, quote_result: empty });
+    expect(resting.request.sell_amount).toBe("10000");
+  });
+
+  it("prepares exact native placement, verifies integrity, expires references and safely regenerates", async () => {
+    const result = await success("prepare_limit_order", place);
+    expect(result).toMatchObject({ wallet_validation_required: true, execution_plan_ready: true, agent_confirmation_required: false });
+    expect(result.execution_plan).toBeUndefined();
+    expect(result.request.token_id).toBeUndefined();
+    const ref = result.execution_plan_reference;
+    const plan = await artifact(ref, "execution_plan");
+    expect(plan.ordered_steps).toHaveLength(1);
+    expect(plan.ordered_steps[0].transaction).toMatchObject({ from: OWNER, to: LIMIT_ORDER_MANAGER, value: "10000" });
+    const key = ref.url.split("/artifact/")[1];
+    store.entries.get(`artifact/${key}`)!.uploaded = new Date(Date.now() - (ARTIFACT_TTL_SECONDS + 1) * 1000);
+    expect((await fetchArtifact(ref.url)).status).toBe(404);
+    const fresh = await success("prepare_limit_order", place);
+    expect(fresh.plan_id).toBe(result.plan_id);
+    expect(fresh.execution_plan_reference.url).not.toBe(ref.url);
+    expect(await artifact(fresh.execution_plan_reference, "execution_plan")).toEqual(plan);
+  });
+
+  it("paginates indexed keys, verifies live state independently and recovers while indexing lags", async () => {
+    let orders = [indexed, { ...indexed, is_token1: true }];
+    mockUpstream((url) => {
+      expect(new URL(url).pathname).toBe(`/limit-orders/evm/8453/owners/${OWNER}`);
+      expect(new URL(url).searchParams.get("manager")).toBe(LIMIT_ORDER_MANAGER);
+      return Response.json({ orders });
+    });
+    const args = { chain_id: 8453, owner: OWNER, limit: 1 };
+    const first = await success("list_limit_orders", args);
+    expect(first).toMatchObject({ total: 2, next_offset: 1 });
+    expect(first.orders[0]).toMatchObject({ token_id: UINT256_MAX, sell_token: NATIVE });
+    const calls = (await artifact(first.read_calls_reference, "read_calls")).calls;
+    expect(calls.map((call: Json) => call.id)).toEqual([first.orders[0].owner_call_id, first.orders[0].info_call_id]);
+    const second = await success("list_limit_orders", { ...args, offset: first.next_offset });
+    expect(second.next_offset).toBeNull();
+    expect(second.orders[0].sell_token).toBe(USDC_BASE);
+    orders = [];
+    const empty = await success("list_limit_orders", args);
+    expect(empty.orders).toEqual([]);
+    expect(empty.read_calls_reference).toBeUndefined();
+    const direct = await success("get_limit_order", order);
+    expect(direct.token_id).toBe(UINT256_MAX);
+    const reads = await artifact(direct.read_calls_reference, "read_calls");
+    expect(reads.calls.map((call: Json) => call.data)).toEqual(calls.map((call: Json) => call.data));
+  });
+
+  for (const action of ["cancel", "collection"]) {
+    it(`prepares ${action} with owner and state checks, no allowance or arbitrary recipient`, async () => {
+      const result = await success(`prepare_limit_order_${action}`, { ...order, sender: OWNER });
+      const reads = await artifact(result.onchain_validation.read_calls_reference, "read_calls");
+      expect(reads.calls.map((call: Json) => call.id)).toEqual(["owner", "info"]);
+      expect(result.details.recipient).toBe(OWNER);
+      const plan = await artifact(result.execution_plan_reference, "execution_plan");
+      expect(plan.ordered_steps).toHaveLength(1);
+      const tx = plan.ordered_steps[0].transaction;
+      expect(tx).toMatchObject({ to: LIMIT_ORDER_MANAGER, value: "0" });
+      const decoded = decodeFunctionData({ abi: LIMIT_ORDER_MANAGER_ABI, data: tx.data });
+      expect(decoded.functionName).toBe(action === "cancel" ? "cancel" : "collect");
+      expect(decoded.args).toEqual([BigInt(UINT256_MAX), NATIVE, USDC_BASE, false, OWNER]);
+    });
+  }
+
+  it("rejects bad inputs before any upstream or wallet action", async () => {
+    const upstream = mockUpstream(() => { throw new Error("unexpected upstream"); });
+    const invalid: [string, Json, string][] = [
+      ["list_limit_orders", { chain_id: "1" }, "owner"],
+      ["list_limit_orders", { chain_id: 4326, owner: OWNER }, "unsupported_chain"],
+      ["list_limit_orders", { chain_id: 1, owner: NATIVE }, "owner"],
+      ["list_limit_orders", { chain_id: 1, owner: OWNER, limit: 11 }, "limit"],
+      ["get_limit_order_book", { ...pair, min_level: 1, max_level: 0 }, "min_level"],
+      ["get_limit_order_book", { ...pair, depth: 0 }, "depth"],
+      ["get_limit_order", { ...order, token_id: "0x1" + "0".repeat(64) }, "token_id"],
+      ["quote_limit_order", { ...terms, sell_amount: "0" }, "sell_amount"],
+      ["quote_limit_order", { ...terms, level: 887229 }, "level"],
+      ["quote_limit_order", { ...terms, sell_amount: (1n << 112n).toString() }, "sell_amount"],
+      ["quote_limit_order", pair, "min_buy_amount"],
+      ["quote_limit_order_fill", { ...terms, start_level: -1 }, "start_level"],
+      ["prepare_limit_order", { ...terms, sender: OWNER }, "best_opposing_level"],
+      ["prepare_limit_order", { ...place, best_opposing_level: 0 }, "crossing_order"],
+      ["prepare_limit_order", { ...place, min_buy_amount: "10001" }, "limit_below_minimum"],
+      ["prepare_limit_order", { ...place, buy_token: NATIVE }, "buy_token"],
+      ["prepare_limit_order_fill", { ...fill, quote_result: { ...quote, calculated_token: OWNER } }, "quote_mismatch"],
+      ["prepare_limit_order_fill", { ...fill, quote_result: { ...quote, specified_amount: "10001" } }, "specified_amount"],
+      ["prepare_limit_order_fill", { ...fill, min_buy_amount: "10000", quote_result: { ...quote, calculated_amount: "5999" } }, "fill_below_minimum"],
+      ["prepare_limit_order_cancel", { ...order, sender: OWNER, recipient: RECIPIENT }, "recipient"],
+      ["prepare_limit_order_collection", { ...order, sender: NATIVE }, "sender"],
+    ];
+    for (const [tool, args, detail] of invalid) {
+      const failure = await callTool(path, tool, args);
+      expect(failure.isError, tool + " " + detail).toBe(true);
+      expect(JSON.stringify(failure)).toContain(detail);
+      expect(failure.structuredContent?.execution_plan_reference).toBeUndefined();
+    }
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it("returns sanitized index errors, invalid responses and timeouts", async () => {
+    const args = { chain_id: 1, owner: OWNER };
+    const failures: [() => Response, string][] = [
+      [() => new Response(env.ZERO_X_API_KEY, { status: 503 }), "upstream_error"],
+      [() => Response.json({ orders: [{ ...indexed, manager: OWNER }] }), "invalid_upstream_response"],
+      [() => new Response(env.ZERO_X_API_KEY), "invalid_upstream_response"],
+      [() => { throw new DOMException(env.ZERO_X_API_KEY, "TimeoutError"); }, "upstream_timeout"],
+    ];
+    for (const [handler, code] of failures) {
+      const upstream = mockUpstream(handler);
+      const result = await callTool(path, "list_limit_orders", args);
+      upstream.mockRestore();
+      expect(result.isError).toBe(true);
+      expect(googleTextResult(result).error.code).toBe(code);
+      expect(JSON.stringify(result)).not.toContain(env.ZERO_X_API_KEY);
+      expect(result.structuredContent!.error.message).toContain("Retry");
+    }
+  });
+
+  it("retains the Elysium wallet support notice", async () => {
+    const result = await success("prepare_limit_order", { ...place, chain_id: "99901" });
+    expect(result.wallet_support).toMatchObject([{ chain_id: "99901", cloud_wallet_supported: false }]);
   });
 });

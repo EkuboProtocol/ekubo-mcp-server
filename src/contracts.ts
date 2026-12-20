@@ -1,3 +1,4 @@
+import { limitOrderDeployments, LIMIT_ORDER_DEPLOYMENT_COMMIT } from "./limit-order-deployments.js";
 import { YUL_ROUTER_ABI, YUL_ROUTER_ADDRESS } from "./yul-router.js";
 import { type Abi as ViemAbi, type Address, getAddress } from "viem";
 import generated from "./contracts.generated.json";
@@ -40,6 +41,7 @@ interface ResolvedContract {
   abiSource: string | null;
   source: string | null;
   abiSha256: string | null;
+  deploymentCommit?: string;
   abi: Abi | null;
 }
 
@@ -196,7 +198,14 @@ export function contractAddressResource(chainId: string, address: string) {
     chain_id: chainId,
     address: contract.address,
     name: contract.name,
-    provenance: contractProvenance(),
+    provenance: contract.deploymentCommit === undefined ? contractProvenance() : {
+      source_repository: "evm-contracts",
+      source_commit: contract.deploymentCommit,
+      source_tag: null,
+      source_release: null,
+      source_worktree_dirty_at_snapshot: false,
+      note: "Deployment verified from broadcasts at this commit. The ABI lists only the interface used by the limit order tools.",
+    },
     deployment: {
       address_source: contract.addressSource,
       scripts: contract.deploymentScripts,
@@ -316,6 +325,17 @@ function contractsForChain(chainId: string): Record<Address, ResolvedContract> {
       source: artifact?.source ?? null,
       abiSha256: artifact?.abi_sha256 ?? null,
       abi,
+    });
+  }
+
+  for (const { name, address, abi, source, script } of limitOrderDeployments(chainId)) {
+    contracts.set(address.toLowerCase(), {
+      name, address, abi, source,
+      deploymentCommit: LIMIT_ORDER_DEPLOYMENT_COMMIT,
+      deploymentScripts: [script + ".s.sol"],
+      addressSource: `evm-contracts@${LIMIT_ORDER_DEPLOYMENT_COMMIT}/broadcast/${script}.s.sol/${chainId}/run-latest.json`,
+      abiSource: "src/limit-order-deployments.ts (partial)",
+      abiSha256: null,
     });
   }
 

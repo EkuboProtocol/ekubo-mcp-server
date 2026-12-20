@@ -77,6 +77,7 @@ const METERED_TOOLS = new Set([
  */
 const TOOL_COST: Record<string, number> = {
   derive_pool_id: 0,
+  quote_limit_order: 0,
   decode_pool_config: 0,
   get_aave_v3_markets: 0,
   get_morpho_vaults: 0,
@@ -102,6 +103,10 @@ const TOOL_COST: Record<string, number> = {
   get_tokens: 4,
   export_tokens: 4,
   get_position: 3,
+  list_limit_orders: 3,
+  get_limit_order_book: 2,
+  get_limit_order: 2,
+  quote_limit_order_fill: 2,
   get_position_pool_candidates: 3,
   get_liquidity_opportunities: 4,
 

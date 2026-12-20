@@ -2,7 +2,7 @@
 
 Audited against `ekubo/interface` commit `a5e285a0b` on 2026-08-02. The MCP
 server is EVM-only; this matrix covers every EVM transaction submission path in
-the interface. Starknet interface transactions are outside this server's chain
+the interface. The limit order rows were checked separately against EVM interface commit `0f959f8cc` on 2026-12-20. Starknet interface transactions are outside this server's chain
 model and are not claimed here.
 
 The invariant for every prepare tool is the same: the response supplies exact
@@ -20,6 +20,10 @@ list, but must not construct calls or decide what transactions belong in it.
 | `EvmManagePosition.tsx`                                                       | Transfer LP NFT                                                | `prepare_lp_position_transfer`                                 |
 | Position earnings controls                                                    | Collect standard LP fees                                | `prepare_lp_position_earnings_claim`                           |
 | `EvmFixPrice.tsx`                                                             | Read current price, quote, approve, execute target-price route | `prepare_fix_pool_price`                                       |
+| `limitOrderReads.ts`, `limitTicket.ts` | Discover keys, check live state and depth, derive limit terms | `list_limit_orders`, `get_limit_order`, `get_limit_order_book`, `quote_limit_order` |
+| `useEvmLimitTicket.ts` | Fill a crossing order through the Yul router, then re-check the remainder after confirmation | `quote_limit_order_fill`, `prepare_limit_order_fill` |
+| `useEvmLimitTicket.ts` | Mint an NFT and place resting size | `prepare_limit_order` |
+| `LimitOrdersTable.tsx` | Collect and requeue, cancel, or withdraw a full fill | `prepare_limit_order_collection`, `prepare_limit_order_cancel` |
 | `useEvmDcaCreateOrderData.ts`, `useCreateTwammOrderCall.ts`, `EvmAuction.tsx` | Create DCA/TWAMM order or join auction                         | `prepare_twamm_order`                                          |
 | `useWithdrawProceeds.ts`                                                      | Collect TWAMM proceeds                                         | `prepare_twamm_order_collection`                               |
 | `useStopTwammOrder.ts`                                                        | Collect proceeds and stop active TWAMM sale rates              | `prepare_twamm_order_stop`                                     |

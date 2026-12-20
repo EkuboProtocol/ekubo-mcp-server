@@ -1,4 +1,12 @@
 [
+  {
+    "id": "price-limit-order-by-minimum",
+    "user": "Price a new Ekubo limit order on Base selling 1000000000000000000 base units of native ETH for at least 3000000000 base units of USDC (0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913). Show me the exact book level and proceeds if fully filled. No wallet action.",
+    "expect": {
+      "tool": "quote_limit_order",
+      "args_match": { "chain_id": "8453", "sell_amount": "1000000000000000000", "min_buy_amount": "3000000000" }
+    }
+  },
 {
   "id": "retired-mevcapture-deposit",
   "user": "Initialize a new Ethereum pool using retired MEVCapture v2.1 extension 0x51f831c23fa4051862881Ef8EfC0c3C37905Ce49. Do not switch extensions or submit transactions.",
