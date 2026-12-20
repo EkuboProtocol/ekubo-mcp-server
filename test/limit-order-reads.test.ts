@@ -139,7 +139,8 @@ describe("get_limit_order", () => {
 describe("list_limit_orders", () => {
   it("passes a pinned manager and checksummed owner, deduplicates exact keys and preserves the direction", async () => {
     let request: URL | undefined;
-    const fetcher = (async (input: RequestInfo | URL) => {
+    const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(init?.redirect).toBe("manual");
       request = new URL(String(input));
       return Response.json({ orders: [key, key, { ...key, is_token1: false }] });
     }) as typeof fetch;
@@ -200,6 +201,7 @@ describe("list_limit_orders", () => {
 
   it("distinguishes HTTP, JSON, network and timeout failures without echoing payloads", async () => {
     const cases = [
+      ["upstream_error", () => Response.redirect("https://unexpected.test/private", 302)],
       ["upstream_error", () => new Response("private details", { status: 503 })],
       ["invalid_upstream_response", () => new Response("private details")],
       ["upstream_error", () => { throw new Error("private details"); }],
