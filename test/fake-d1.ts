@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 const migration = readFileSync(new URL("../migrations/0001_artifacts.sql", import.meta.url), "utf8");
 
 /** Run the Worker's SQL against the deployed schema, including conflicts and RETURNING. */
-export function fakeArtifactStore() {
+export function fakeArtifactStore(options: { replica?: D1Database; isReplica?: boolean } = {}) {
   const sqlite = new Database(":memory:", { strict: true });
   sqlite.exec(migration);
 
@@ -16,13 +16,20 @@ export function fakeArtifactStore() {
     clear() {
       sqlite.exec("DELETE FROM artifacts");
     },
+    withSession() {
+      return options.replica ?? this;
+    },
     prepare(sql: string) {
       const statement = sqlite.query(sql);
       return {
         bind(...values: (number | string)[]) {
           return {
             async all() {
-              return { success: true, results: statement.all(...values) };
+              return {
+                success: true,
+                results: statement.all(...values),
+                meta: { served_by_primary: !options.isReplica },
+              };
             },
             async run() {
               const { changes } = statement.run(...values);

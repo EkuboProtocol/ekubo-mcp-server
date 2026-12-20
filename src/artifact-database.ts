@@ -88,8 +88,14 @@ export async function getArtifact(db: D1Database, id: string) {
   const raw = parseId(id, Date.now());
   if (raw === null) return null;
   const { k, key, additionalData } = await credentials(raw, "decrypt");
-  // Ordinary binding queries go to the primary, even for the first wallet fetch.
-  const result = await db.prepare(READ_SQL).bind(k).all<{ body: string }>();
+  // A link's bytes never change. A nearby replica can serve a hit, but a
+  // missing row may be replication lag. Only the primary can confirm absence.
+  const lookup = (source: D1DatabaseSession | D1Database) =>
+    source.prepare(READ_SQL).bind(k).all<{ body: string }>();
+  let result = await lookup(db.withSession("first-unconstrained"));
+  if (result.success && result.results.length === 0 && !result.meta.served_by_primary) {
+    result = await lookup(db);
+  }
   if (!result.success) throw new Error("Artifact read failed");
   if (result.results.length === 0) return null;
   const stored = Buffer.from(result.results[0].body, "base64");
