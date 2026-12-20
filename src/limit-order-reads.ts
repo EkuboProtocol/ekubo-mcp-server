@@ -184,7 +184,9 @@ async function ownerKeys(url: URL, fetcher: typeof fetch) {
   try {
     const response = await fetcher(url, {
       headers: { accept: "application/json", "cache-control": "no-cache" },
-      redirect: "error",
+      // Workers supports manual and follow. Surface 3xx as an upstream
+      // failure below without forwarding an owner query to another host.
+      redirect: "manual",
       signal,
     });
     if (!response.ok) {

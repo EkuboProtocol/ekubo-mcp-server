@@ -271,6 +271,15 @@ assert(
   "Robinhood Chain YulRouter resource is missing",
 );
 
+const orderKeys = await mcpRequest(6, "tools/call", {
+  name: "list_limit_orders",
+  arguments: { chain_id: "8453", owner: "0x1111111111111111111111111111111111111111", limit: 1 },
+}, "/mcp/ekubo");
+assert(
+  Array.isArray(orderKeys.result?.structuredContent?.orders),
+  "list_limit_orders could not read the owner index from the Worker",
+);
+
 const listTokensCall = await mcpRequest(7, "tools/call", {
   name: "list_tokens",
   arguments: { chain_id: "4663", search: "NVDA" },
