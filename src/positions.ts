@@ -1,4 +1,5 @@
-import { type Address, getAddress, numberToHex } from "viem";
+import { deriveEvmPoolId } from "@ekubo/sdk";
+import { type Address, getAddress, keccak256, numberToHex } from "viem";
 import { type Env, getTokens, ServiceError, TOKEN_MULTIPLIER_NOTE } from "./core.js";
 import {
   buildPositionStateReadPlan,
@@ -10,6 +11,7 @@ import {
   positionTokenIdentifiers,
 } from "./position-state.js";
 import { canonicalChainId, normalizeChainIdFields } from "./pools.js";
+import { positionFeeApr } from "./position-fee-apr.js";
 
 type Fetcher = typeof fetch;
 
@@ -88,11 +90,12 @@ export async function getPosition(
     { tokens: tokenIdentifiers },
     fetcher,
   );
+  const statePlan = buildPositionStateReadPlan(indexedPosition, owner);
   const currentStateQuery = positionStateQuery(
-    buildPositionStateReadPlan(indexedPosition, owner),
-    // Keep the aggregate's to/data inline here only: the interface-parity APR
-    // guidance has the agent replay the identical read at historical blocks,
-    // which a stored-bundle reference alone cannot support.
+    statePlan,
+    // Keep the aggregate's to/data inline here only: the 1d/7d APR guidance
+    // has the agent replay the identical read at the block the window starts
+    // at, which a stored-bundle reference alone cannot support.
     { includeAggregateCall: true },
   );
 
@@ -104,6 +107,18 @@ export async function getPosition(
     indexed_position: indexedPosition,
     metadata: normalizeChainIdFields(metadata),
     position_history: normalizeChainIdFields(history),
+    fee_apr: positionFeeApr({
+      events: history.events,
+      poolId: statePlan.available
+        ? BigInt(deriveEvmPoolId(statePlan.pool_key, keccak256))
+        : undefined,
+      bounds: indexedPosition.bounds,
+      liquidity: indexedPosition.liquidity,
+      sqrtRatio: isRecord(indexedPosition.pool_state)
+        ? indexedPosition.pool_state.sqrt_ratio
+        : undefined,
+      now: Math.floor(Date.now() / 1_000),
+    }),
     incentive_campaigns: normalizeChainIdFields(campaignsResponse),
     earned_rewards: normalizeChainIdFields(rewards),
     tokens,
@@ -115,7 +130,7 @@ export async function getPosition(
         "Divide token amounts by 10^decimals, multiply by the matching token usd_price, and sum token0 plus token1. The interface treats missing or zero prices as unavailable.",
       token_units: TOKEN_MULTIPLIER_NOTE,
       apr_history:
-        "position_history supplies update, collect_fees, and claim_rewards events. For all-time APR, replay current_state_query.aggregate_call at one block after the latest update. For 1d/7d APR, resolve the block at the target timestamp and replay there. Add fees collected or rewards claimed since that point before annualizing against current principal USD value.",
+        "fee_apr is the all-time fee APR the interface shows, worked out from this position's update and collect_fees events in position_history with no read of a past block: fees earned over the principal held through time, both valued at fee_apr.reference_price. It counts collected fees; fee_apr.uncollected_fees says how to add the rest from the current-state read. For a 1d or 7d APR, replay current_state_query.aggregate_call once, at the block the window starts at: (fees now - fees then + collect_fees since) / ((principal then + principal now) / 2 * seconds between the two blocks) * 31536000, with every token0 amount multiplied by fee_apr.reference_price. Give no windowed figure when an update event falls inside the window. claim_rewards events and earned_rewards are incentives, not fees.",
       indexed_vs_onchain:
         "indexed_position.liquidity and pool_state power the portfolio row and range math. The pending aggregate call powers the detail view and includes uncollected fees.",
     },

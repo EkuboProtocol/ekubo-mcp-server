@@ -457,6 +457,37 @@
     "expect": {
       "args_match": {
         "chain_id": "8453",
+        "owner": {
+          "address": "0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A"
+        },
+        "positions_address": {
+          "address": "0x02D9876A21AF7545f8632C3af76eC90b5ad4b66D"
+        },
+        "token_id": "41207"
+      },
+      "tool": "get_position"
+    },
+    "id": "position-fee-apr",
+    "prior_tool_results": [
+      {
+        "result": "$accounts",
+        "tool": "wallet_list"
+      },
+      {
+        "args": {
+          "chain_id": "8453",
+          "owner": "0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A"
+        },
+        "result": "$positions",
+        "tool": "get_positions_by_owner"
+      }
+    ],
+    "user": "What fee APR has position 41207 earned since I opened it?"
+  },
+  {
+    "expect": {
+      "args_match": {
+        "chain_id": "8453",
         "sender": {
           "address": "0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A"
         }
