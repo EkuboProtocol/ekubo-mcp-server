@@ -1,5 +1,7 @@
 import { fakeArtifactStore } from "./fake-d1.js";
-import { describe, expect, it, mock } from "bun:test";
+import { describe, expect, it, mock, setSystemTime } from "bun:test";
+import { deriveEvmPoolId } from "@ekubo/sdk";
+import { keccak256 } from "viem";
 import type { Env } from "../src/core.js";
 import {
   buildPositionStateReadPlan,
@@ -147,7 +149,35 @@ describe("position interface parity", () => {
   });
 
   it("hydrates indexed, API, USD-token, and onchain-query inputs", async () => {
+    const plan = buildPositionStateReadPlan(indexedPosition);
+    if (!plan.available) throw new Error("expected an available plan");
+    const scope = {
+      pool_id: deriveEvmPoolId(plan.pool_key, keccak256),
+      bounds: indexedPosition.bounds,
+    };
+    // Newest first, as the API lists them.
+    const history = [
+      {
+        type: "collect_fees",
+        block_number: "150",
+        timestamp: "2026-09-01T00:00:00.000Z",
+        ...scope,
+        delta0: "-3000000000000",
+        delta1: "-2000",
+      },
+      {
+        type: "update",
+        block_number: "100",
+        timestamp: "2026-08-01T00:00:00.000Z",
+        ...scope,
+        liquidity_delta: indexedPosition.liquidity,
+        delta0: "1",
+        delta1: "1",
+        sqrt_ratio: indexedPosition.pool_state.sqrt_ratio,
+      },
+    ];
     const requested: string[] = [];
+    setSystemTime(new Date("2026-12-01T00:00:00.000Z"));
     const result = await getPosition(
       env,
       {
@@ -171,16 +201,7 @@ describe("position interface parity", () => {
           });
         }
         if (url.endsWith("/history")) {
-          return Response.json({
-            chain_id: "0x1237",
-            events: [
-              {
-                type: "update",
-                block_number: "100",
-                timestamp: "2026-08-01T00:00:00.000Z",
-              },
-            ],
-          });
+          return Response.json({ chain_id: "0x1237", events: history });
         }
         if (url.includes("/campaigns?")) {
           return Response.json({ campaigns: [{ chain_id: "4663", rewardToken: token1 }] });
@@ -216,11 +237,24 @@ describe("position interface parity", () => {
         }
         return new Response("not found", { status: 404 });
       }) as typeof fetch,
-    );
+    ).finally(() => setSystemTime());
 
     expect(result.chain_id).toBe("4663");
     expect(result.indexed_position.chain_id).toBe("4663");
-    expect(result.position_history.events).toHaveLength(1);
+    expect(result.position_history.events).toEqual(history);
+    // The pool id the events are matched on comes from the position's pool
+    // key, and the open position is measured up to now at the indexed price.
+    expect(result.fee_apr).toMatchObject({
+      available: true,
+      open: true,
+      fees_collected: { amount0: "3000000000000", amount1: "2000" },
+      liquidity: indexedPosition.liquidity,
+      measured_from: "2026-08-01T00:00:00.000Z",
+      measured_to: "2026-12-01T00:00:00.000Z",
+    });
+    if (!result.fee_apr.available) throw new Error("expected a fee APR");
+    expect(result.fee_apr.apr_from_collected_fees).toBeGreaterThan(0);
+    expect(result.fee_apr.principal_seconds).toBeGreaterThan(0);
     expect(result.earned_rewards.rewards).toEqual([{ amount: "222" }]);
     expect(result.tokens.map((token) => token.symbol)).toEqual([
       "STONX",
@@ -236,6 +270,7 @@ describe("position interface parity", () => {
       result.current_state_query.semantics.historical_replay,
     ).toContain("aggregate_call");
     expect(result.interface_parity.apr_history).toContain("collect_fees");
+    expect(result.interface_parity.apr_history).toContain("fee_apr");
     expect(requested.some((url) => url.includes("/rewards/4663/"))).toBe(true);
   });
 });

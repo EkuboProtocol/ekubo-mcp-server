@@ -838,6 +838,260 @@ describe("read journey: owner positions", () => {
   });
 });
 
+describe("read journey: position fee APR", () => {
+  const POSITIONS = "0x02D9876A21AF7545f8632C3af76eC90b5ad4b66D";
+  const LIQUIDITY = "1000000000000000000";
+  // A pool price of exactly 1, as a 128.128 fixed point number.
+  const PRICE_ONE = (2n ** 128n).toString();
+  const bounds = { lower: -1_000_000, upper: 1_000_000 };
+  const scope = {
+    pool_id: derivePoolId({
+      token0: NATIVE,
+      token1: USDC_BASE,
+      fee: "0",
+      tickSpacing: 1024,
+      extension: NATIVE,
+    }).pool_id,
+    bounds,
+  };
+  const args = {
+    owner: OWNER,
+    chain_id: "8453",
+    positions_address: POSITIONS,
+    token_id: "42",
+  };
+  const indexed = (overrides: Json = {}) => ({
+    id: "0x2a",
+    chain_id: "0x2105",
+    positions_address: POSITIONS,
+    owner: OWNER,
+    pool_key: {
+      token0: NATIVE,
+      token1: USDC_BASE,
+      fee: "0x0",
+      tick_spacing: "0x400",
+      extension: NATIVE,
+      stableswap_params: null,
+    },
+    bounds,
+    liquidity: "0",
+    pool_state: { sqrt_ratio: PRICE_ONE, tick: 0, liquidity: "100", fee: "0x0" },
+    rewards: {},
+    ...overrides,
+  });
+  const deposit = {
+    type: "update",
+    block_number: "100",
+    transaction_hash: "0x01",
+    timestamp: "2026-01-01T00:00:00.000Z",
+    ...scope,
+    liquidity_delta: LIQUIDITY,
+    delta0: "393469501855839232",
+    delta1: "393469501855839232",
+    sqrt_ratio: PRICE_ONE,
+  };
+  // 73 days later, a fifth of a year. The API lists events newest first.
+  const closed = [
+    {
+      ...deposit,
+      block_number: "200",
+      transaction_hash: "0x02",
+      timestamp: "2026-03-15T00:00:00.000Z",
+      liquidity_delta: `-${LIQUIDITY}`,
+      delta0: "-393469501855839231",
+      delta1: "-393469501855839231",
+    },
+    {
+      type: "collect_fees",
+      block_number: "200",
+      transaction_hash: "0x02",
+      timestamp: "2026-03-15T00:00:00.000Z",
+      ...scope,
+      delta0: "-4000000000000000",
+      delta1: "-6000000000000000",
+    },
+    deposit,
+  ];
+
+  /** Serves one position and its history; returns the URLs requested. */
+  function upstream(position: Json, history: () => Response) {
+    const requested: string[] = [];
+    mockUpstream((url) => {
+      requested.push(url);
+      if (url.endsWith("/history")) return history();
+      if (url.includes("/campaigns?")) return Response.json({ campaigns: [] });
+      if (url.includes("/rewards/")) return Response.json({ rewards: [] });
+      if (url.includes("/tokens/batch?")) return Response.json([]);
+      if (url.includes("?chainId=8453")) {
+        return Response.json({
+          data: [position],
+          pagination: { page: 1, pageSize: 200, totalPages: 1, totalItems: 1 },
+        });
+      }
+      return Response.json({ attributes: [{ trait_type: "salt", value: "0x2a" }] });
+    });
+    return requested;
+  }
+
+  const events = (list: Json[]) => () =>
+    Response.json({ chain_id: "0x2105", events: list });
+
+  it("is discovered from the tool entry and the workflow resource", async () => {
+    const tool = (await listTools("/mcp/ekubo")).find(
+      (entry) => entry.name === "get_position",
+    )!;
+    expect(tool.description).toContain("all-time fee APR (fee_apr)");
+    expect(tool.inputSchema.required).toEqual([
+      "owner",
+      "chain_id",
+      "positions_address",
+      "token_id",
+    ]);
+    const resource = (
+      await rpc("/mcp/ekubo", "resources/read", {
+        uri: "ekubo://docs/lp-position-workflow",
+      })
+    ).body.result;
+    const text = resource.contents[0].text as string;
+    expect(text).toContain(
+      "apr = apr_from_collected_fees + (fees1 + fees0 * reference_price) / principal_seconds * 31536000",
+    );
+    expect(text).toContain("needs no read of a past block");
+    expect(text).toContain("When `fee_apr.available` is false, report no APR");
+    // The retired recipe read the chain at the block after the last update.
+    expect(text).not.toContain("event block + 1");
+  });
+
+  it("returns a closed position's fee APR with exact amounts on both result channels", async () => {
+    const requested = upstream(indexed(), events(closed));
+    const result = await callTool("/mcp/ekubo", "get_position", args);
+    expect(result.isError).toBeUndefined();
+    const content = googleTextResult(result);
+
+    expect(requested).toContain(
+      `https://api.test/positions/8453/${POSITIONS}/42/history`,
+    );
+    // The events reach the agent as the API sent them.
+    expect(content.position_history.events).toEqual(closed);
+    // In this range at price 1 the liquidity holds 2 * (1 - 1.000001^-500000)
+    // of token1 per unit, and the fees are worth 0.01e18 of token1.
+    const principal = 2 * 1e18 * (1 - 1.000001 ** -500_000);
+    expect(content.fee_apr).toMatchObject({
+      available: true,
+      open: false,
+      fees_collected: { amount0: "4000000000000000", amount1: "6000000000000000" },
+      measured_from: "2026-01-01T00:00:00.000Z",
+      measured_to: "2026-03-15T00:00:00.000Z",
+      liquidity: "0",
+      other_ranges: 0,
+    });
+    expect(content.fee_apr.apr_from_collected_fees).toBeCloseTo((1e16 / principal) * 5, 12);
+    expect(content.fee_apr.reference_price).toBeCloseTo(1, 12);
+    expect(content.fee_apr.principal_seconds / (principal * 73 * 86_400)).toBeCloseTo(1, 12);
+    expect(content.fee_apr.uncollected_fees).toContain("closed");
+    // The result says what its numbers are counted in.
+    expect(content.fee_apr.units).toContain("1.0 is 100%");
+    expect(content.interface_parity.apr_history).toContain("fee_apr");
+
+    // The current-state read still travels as a reference, never inline.
+    expect(content.current_state_query.read_calls).toBeUndefined();
+    expect(content.current_state_query.read_calls_reference).toMatchObject({
+      kind: "artifact_reference",
+      artifact_type: "read_calls",
+    });
+    expect(content.current_state_query.aggregate_call.to).toBeDefined();
+  });
+
+  it("leaves out the NFT's other ranges and says how many there are", async () => {
+    upstream(indexed(), events(closed));
+    const alone = googleTextResult(await callTool("/mcp/ekubo", "get_position", args)).fee_apr;
+    (globalThis.fetch as unknown as { mockRestore: () => void }).mockRestore();
+
+    // The same NFT, moved through another range before this one.
+    const earlier = { lower: -2_000_000, upper: 2_000_000 };
+    upstream(
+      indexed(),
+      events([
+        ...closed,
+        { ...closed[1], block_number: "90", timestamp: "2025-12-20T00:00:00.000Z", bounds: earlier, delta0: "-1", delta1: "-9000000000000000000" },
+        { ...closed[0], block_number: "90", timestamp: "2025-12-20T00:00:00.000Z", bounds: earlier },
+        { ...deposit, block_number: "50", timestamp: "2025-12-01T00:00:00.000Z", bounds: earlier },
+      ]),
+    );
+    const { fee_apr } = googleTextResult(await callTool("/mcp/ekubo", "get_position", args));
+    expect(fee_apr).toEqual({ ...alone, other_ranges: 1 });
+  });
+
+  it("measures an open position up to now and says how to add its uncollected fees", async () => {
+    upstream(indexed({ liquidity: LIQUIDITY }), events([deposit]));
+    setSystemTime(new Date("2026-03-15T00:00:00.000Z"));
+    let content: Json;
+    try {
+      content = googleTextResult(await callTool("/mcp/ekubo", "get_position", args));
+    } finally {
+      setSystemTime();
+    }
+    expect(content.fee_apr).toMatchObject({
+      available: true,
+      open: true,
+      apr_from_collected_fees: 0,
+      fees_collected: { amount0: "0", amount1: "0" },
+      measured_to: "2026-03-15T00:00:00.000Z",
+      liquidity: LIQUIDITY,
+    });
+    expect(content.fee_apr.uncollected_fees).toContain(
+      "apr = apr_from_collected_fees + (fees1 + fees0 * reference_price) / principal_seconds * 31536000",
+    );
+    // Following that recipe with the fees a wallet read would return gives
+    // the same figure as the closed position that collected them.
+    const { apr_from_collected_fees, reference_price, principal_seconds } = content.fee_apr;
+    const principal = 2 * 1e18 * (1 - 1.000001 ** -500_000);
+    expect(
+      apr_from_collected_fees + ((6e15 + 4e15 * reference_price) / principal_seconds) * 31_536_000,
+    ).toBeCloseTo((1e16 / principal) * 5, 12);
+  });
+
+  it("gives a reason and guidance instead of a number when the events cannot back one", async () => {
+    const otherRange = { ...deposit, bounds: { lower: -2_000_000, upper: 2_000_000 } };
+    const cases: [string, Json, Json[]][] = [
+      ["no_deposit", indexed({ liquidity: LIQUIDITY }), []],
+      ["no_deposit", indexed({ liquidity: LIQUIDITY }), [otherRange]],
+      ["events_trail_position", indexed({ liquidity: "0" }), [deposit]],
+      ["incomplete_events", indexed({ liquidity: LIQUIDITY }), [{ ...deposit, sqrt_ratio: null }]],
+      ["no_pool_price", indexed({ liquidity: LIQUIDITY, pool_state: null }), [deposit]],
+    ];
+    for (const [reason, position, history] of cases) {
+      upstream(position, events(history));
+      const result = await callTool("/mcp/ekubo", "get_position", args);
+      expect(result.isError).toBeUndefined();
+      const { fee_apr } = googleTextResult(result);
+      expect(Object.keys(fee_apr).sort()).toEqual(["available", "guidance", "reason"]);
+      expect(fee_apr).toMatchObject({ available: false, reason });
+      expect(fee_apr.guidance.length).toBeGreaterThan(20);
+      (globalThis.fetch as unknown as { mockRestore: () => void }).mockRestore();
+    }
+  });
+
+  it("reports an unreadable history as a structured upstream error, not as an APR", async () => {
+    upstream(indexed(), () => Response.json({ error: "History unavailable" }, { status: 503 }));
+    const failed = await callTool("/mcp/ekubo", "get_position", args);
+    expect(failed.isError).toBe(true);
+    expect(failed.structuredContent!.error.code).toBe("upstream_error");
+    expect(failed.structuredContent!.fee_apr).toBeUndefined();
+    (globalThis.fetch as unknown as { mockRestore: () => void }).mockRestore();
+
+    upstream(indexed(), () => {
+      throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+    });
+    const timedOut = await callTool("/mcp/ekubo", "get_position", args);
+    expect(timedOut.isError).toBe(true);
+    expect(timedOut.structuredContent!.error).toMatchObject({
+      code: "upstream_timeout",
+      details: { retryable: true },
+    });
+  });
+});
+
 describe("preparation journey: transfers handoff", () => {
   const args = {
     chain_id: "8453",
@@ -1023,6 +1277,12 @@ describe("input errors name the argument and the fix", () => {
       transfers: [{ kind: "native", recipient: RECIPIENT, amount: `${UINT256_MAX.slice(0, -1)}6` }],
     }, "amount must fit uint256"],
     ["empty batch", "prepare_transfers", { chain_id: "8453", sender: OWNER, transfers: [] }, "transfers"],
+    ["missing position id", "get_position", {
+      owner: OWNER, chain_id: "8453", positions_address: OWNER,
+    }, "token_id"],
+    ["non-numeric position id", "get_position", {
+      owner: OWNER, chain_id: "8453", positions_address: OWNER, token_id: "forty-two",
+    }, "token_id"],
     ["zero sender", "prepare_transfers", {
       chain_id: "8453", sender: NATIVE,
       transfers: [{ kind: "native", recipient: RECIPIENT, amount: "1" }],

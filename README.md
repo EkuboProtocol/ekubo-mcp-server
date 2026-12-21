@@ -146,9 +146,10 @@ additional upstream fields.
 - `get_positions_by_owner` — enumerate indexed position NFTs with their
   pool keys, bounds, liquidity, current pool state, rewards, pagination,
   canonical token USD metadata, and exact pending position-state `eth_call`
-- `get_position` — hydrate one owner position with NFT metadata, history,
-  campaigns, earned rewards, token USD prices, and an atomic Multicall3 query
-  for current principal, fees, and ownership
+- `get_position` — hydrate one owner position with NFT metadata, history, the
+  all-time fee APR worked out from that history with no read of a past block
+  (`fee_apr`), campaigns, earned rewards, token USD prices, and an atomic
+  Multicall3 query for current principal, fees, and ownership
 - `get_position_pool_candidates` — list existing pools for a pair with
   verified exact PoolKeys, v2/v3 Core generation, extension classification,
   token prices, pool statistics, and the correct position manager
@@ -425,7 +426,7 @@ overloads, build multicalls, append approvals, or determine ordering.
   no-proxy protocol workflows, with a
   `references/discovery.md` child resource for official endpoints and reads
 - `ekubo://docs/lp-position-workflow` — interface-equivalent indexed/API/USD/
-  RPC joins, atomic TWAMM read semantics, decoding, and APR inputs
+  RPC joins, atomic TWAMM read semantics, decoding, and the fee APR
 - `ekubo://contracts/evm` — supported chain IDs and contract-resource links
 - `ekubo://contracts/evm/{chain_id}` — address-to-contract map for one chain
 - `ekubo://contracts/evm/{chain_id}/{address}` — the exact deployment metadata
@@ -981,7 +982,8 @@ Connect MCP Inspector to `http://localhost:8787/mcp`, or to
 `test/tool-acceptance.test.ts` drives representative journeys through the real
 MCP boundary with mocked upstreams: catalog discoverability (descriptions,
 required arguments, chain and amount units, read-only hints), an owner-positions
-read with paging and its read-call reference, a transfers preparation through
+read with paging and its read-call reference, a position's fee APR from its
+events and the reasons it can be unavailable, a transfers preparation through
 reference fetch, integrity, retry and expiry, input validation, and upstream
 timeouts, gateway errors and credential redaction. `AGENTS.md` lists what a
 user-facing tool change must add there.

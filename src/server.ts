@@ -1616,7 +1616,7 @@ export const publicToolCatalog = [
     name: "get_position",
     title: "Get complete Ekubo position details",
     description:
-      "Hydrate one owner position: pool key, bounds, liquidity, pool state, NFT metadata, history, rewards, token prices, and a pending read of current principal, fees and owner. Pass current_state_query.read_calls_reference as a value to wallet_batch_eth_call in the same code block; current_state_query.state_call_id joins results[].id.",
+      "Hydrate one owner position: pool key, bounds, liquidity, pool state, NFT metadata, history, all-time fee APR (fee_apr), rewards, token prices, and a pending read of current principal, fees and owner. Pass current_state_query.read_calls_reference as a value to wallet_batch_eth_call in the same code block; current_state_query.state_call_id joins results[].id.",
     inputSchema: z.toJSONSchema(getPositionSchema),
   },
   {
@@ -3963,7 +3963,8 @@ For a detail view, call \`get_position\` with the owner, chain, positions manage
 
 - the exact indexed position snapshot;
 - NFT metadata, including its salt and mint transaction;
-- position history events used for fee/reward APR;
+- position history events, each \`update\` with its pool, range and the pool price it was made at;
+- \`fee_apr\`, the all-time fee APR worked out from those events;
 - active incentive campaigns and indexed earned rewards;
 - pool and reward token metadata with \`decimals\`, \`multiplier\` and \`usd_price\`;
 - the pending onchain state query used by the interface.
@@ -3994,13 +3995,17 @@ Standard Positions return \`liquidity, principal0, principal1, fees0, fees1\`. \
 
 TWAMM positions prepend \`lockAndExecuteVirtualOrders\`. This state-changing function runs only inside the read-only EVM simulation. Keep the refresh and state read inside the supplied ordered aggregate: separate eth_calls would discard the simulated refresh before the state read. Never broadcast the Multicall3 payload.
 
-## USD values and historical APR
+## USD values and fee APR
 
 For each raw amount, divide by \`10^token.decimals\`, multiply by the matching \`token.usd_price\`, and sum token0 and token1. Current principal USD uses \`principal0\` and \`principal1\`; current fee USD uses \`fees0\` and \`fees1\`. Missing prices make USD values unavailable. USD totals are the same in raw-token and share units.
 
 ${TOKEN_MULTIPLIER_NOTE}
 
-To reproduce all-time APR, find the latest \`update\` event in \`position_history\` and replay \`current_state_query.aggregate_call\` (its to/data are kept inline by \`get_position\` for exactly this purpose) at event block + 1. For 1-day or 7-day APR, resolve the block closest to pending timestamp minus the interval, then replay at that block. Reuse the identical aggregate \`to\` and \`data\`; replace only the executed JSON-RPC block parameter with a hexadecimal block quantity. Decode locally and retain each historical raw result. Add any \`collect_fees\` amounts since the start snapshot, value them using the current token prices as the interface does, divide earnings by current principal USD, and annualize by elapsed seconds. Do not report APR when liquidity changed between snapshots or required price/history data is unavailable.
+\`fee_apr\` is the all-time fee APR the interface shows, and needs no read of a past block: the fees the position earned, over the principal it held through time. Every \`update\` event carries the pool price it was made at, so the principal is known at each liquidity change, and between two changes it is taken as the mean of the two ends. Fees and principal are valued at \`fee_apr.reference_price\`, in token1 base units per token0 base unit: the pool's current price for an open position, the price it was closed at for a closed one.
+
+\`fee_apr.apr_from_collected_fees\` is a ratio (1.0 is 100%) that counts only the fees already collected, because uncollected fees are on chain. For an open position add them from the current-state read: \`apr = apr_from_collected_fees + (fees1 + fees0 * reference_price) / principal_seconds * 31536000\`. When \`fee_apr.available\` is false, report no APR and follow \`fee_apr.guidance\`. One NFT can hold positions in several pools and ranges, and \`get_position\` describes one of them, \`indexed_position\`: \`fee_apr\` counts only the events whose \`pool_id\` and \`bounds\` are that position's, and \`fee_apr.other_ranges\` is how many other pools and ranges \`position_history\` lists.
+
+A 1-day or 7-day fee APR takes one read of a past block. Resolve the block at the pending timestamp minus the interval and replay \`current_state_query.aggregate_call\` there (its to/data are kept inline by \`get_position\` for exactly this purpose): reuse the identical \`to\` and \`data\` and replace only the JSON-RPC block parameter with a hexadecimal block quantity. Then \`apr = (fees now - fees then + collect_fees since) / ((principal then + principal now) / 2 * seconds between the two blocks) * 31536000\`, with every token0 amount multiplied by \`fee_apr.reference_price\`. Report no windowed APR when an \`update\` event falls inside the window or the past read fails. \`claim_rewards\` events and \`earned_rewards\` are incentives, not fees.
 
 The indexed \`pool_state\` is appropriate for portfolio range math and discovery. The pending contract simulation is authoritative for immediately withdrawable principal, uncollected fees, and current ownership.
 
