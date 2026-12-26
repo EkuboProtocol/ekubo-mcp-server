@@ -406,7 +406,9 @@ export default {
         return text(llmsText(url.origin), "text/plain; charset=utf-8", 3600);
       case "/robots.txt":
         return text(
-          "User-agent: *\nAllow: /\n",
+          // The MCP endpoints answer only POST, so a crawler's GET gets 405 and
+          // Search Console reports them as "Blocked due to other 4xx issue".
+          "User-agent: *\nAllow: /\nDisallow: /mcp\n",
           "text/plain; charset=utf-8",
           86400,
         );

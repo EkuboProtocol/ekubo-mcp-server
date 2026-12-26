@@ -529,6 +529,16 @@ describe("Worker discovery", () => {
     expect(llmsBody).toContain("ekubo://skills/use-lido");
     expect(llmsBody).toContain("does not proxy, index, cache, authenticate to");
 
+    const robots = await worker.fetch(
+      new Request("https://mcp.ekubo.org/robots.txt"),
+      env,
+      context,
+    );
+    // Keep crawlers off the POST-only MCP endpoints, and only those.
+    expect(await robots.text()).toBe(
+      "User-agent: *\nAllow: /\nDisallow: /mcp\n",
+    );
+
     for (const name of ["use-morpho", "use-sky", "use-lido"]) {
       const skill = await worker.fetch(
         new Request(`https://mcp.ekubo.org/skills/${name}/SKILL.md`),
