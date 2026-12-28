@@ -23,13 +23,22 @@ import {
   readCallsBundle,
 } from "./abi-decode.js";
 import { positionsV3Address } from "./contracts.js";
+import {
+  canCheckPoolPrice,
+  type DepositBounds,
+  depositBounds,
+  PRICE_CHECK_ERRORS_ABI,
+  priceCheckTransactions,
+} from "./deposit-bounds.js";
 import { isRetiredLiquidityExtension } from "./retired-extensions.js";
 import { type Env, getTokens, ServiceError } from "./core.js";
 import { quoteJurisdiction } from "./token-restrictions.js";
 import {
   executionPlan,
   executionPlanFromSteps,
+  type ExecutionPlanStepInput,
   type PreparedTransaction,
+  type SimulationFailurePolicy,
   transactionIdentity,
 } from "./execution-plan.js";
 import { decodePoolConfig, derivePoolId, getPool } from "./pools.js";
@@ -389,9 +398,29 @@ export function assertLiquidityExtensionActive(chainId: string, config: Hex) {
 
 type DepositPoolKey = { token0: Address; token1: Address; config: Hex };
 
+/** What to do when simulating or executing a deposit plan fails. */
+export const DEPOSIT_FAILURE_POLICY: SimulationFailurePolicy = {
+  rpc_error: {
+    action: "retry_same_plan",
+    instruction:
+      "The RPC or simulation service failed, not the plan. Retry it once the service recovers.",
+  },
+  execution_reverted: {
+    action: "reprepare_plan",
+    instruction:
+      "Decode the revert. SqrtRatioLimitWrongDirection or DepositFailedDueToSlippage means the pool price left the tolerance; the batch is atomic, so nothing was deposited. Prepare again with the same tolerance; only the user can widen it. For any other revert, check balances and ownership first.",
+  },
+  simulation_setup_error: {
+    action: "user_review",
+    instruction:
+      "Check the wallet, network and simulation environment before preparing again.",
+  },
+};
+
 /**
- * The Positions calls that put these maxima into a range, with the approvals
- * before them and the allowance cleanup after. An omitted tokenId mints.
+ * Every step that puts bounded amounts into a range: approvals, an optional
+ * pool initialization, the price checks, the deposit, the native refund and
+ * the allowance cleanup. An omitted tokenId mints.
  *
  * One step per Positions call rather than a `multicall` payload. A wallet
  * cannot police an opaque `bytes[]`, so nesting would reduce the whole
@@ -399,26 +428,25 @@ type DepositPoolKey = { token0: Address; token1: Address; config: Hex };
  * authorized. `refundNativeToken` still returns the unspent remainder because
  * the batch is atomic and the contract sweeps its own balance either way.
  */
-export function positionsDepositTransactions(input: {
+export function positionsDepositSteps(input: {
   chainId: string;
   tokenId: bigint | undefined;
   poolKey: DepositPoolKey;
   tickLower: number;
   tickUpper: number;
-  maxAmount0: bigint;
-  maxAmount1: bigint;
-  minLiquidity: bigint;
+  bounds: DepositBounds;
   initializeCall?: Hex | null;
-}) {
-  const { chainId, poolKey, maxAmount0, maxAmount1 } = input;
+}): ExecutionPlanStepInput[] {
+  const { chainId, poolKey, bounds } = input;
+  const { amount0, amount1 } = bounds.maximum;
   const positionsAddress = positionsV3Address(chainId);
   const shared = [
     poolKey,
     input.tickLower,
     input.tickUpper,
-    maxAmount0,
-    maxAmount1,
-    input.minLiquidity,
+    amount0,
+    amount1,
+    bounds.minimumLiquidity,
   ] as const;
   const depositCall =
     input.tokenId === undefined
@@ -433,41 +461,75 @@ export function positionsDepositTransactions(input: {
           args: [input.tokenId, ...shared],
         });
   const sides = [
-    { token: poolKey.token0, amount: maxAmount0 },
-    { token: poolKey.token1, amount: maxAmount1 },
+    { token: poolKey.token0, amount: amount0 },
+    { token: poolKey.token1, amount: amount1 },
   ].filter(({ amount }) => amount > 0n);
   const nativeValue =
     sides.find(({ token }) => token === NATIVE_TOKEN)?.amount ?? 0n;
   const erc20Sides = sides.filter(({ token }) => token !== NATIVE_TOKEN);
-  const approve = (amount?: bigint) =>
-    erc20Sides.map(
-      (side) =>
-        erc20Approval(
-          chainId,
-          side.token,
-          positionsAddress,
-          amount ?? side.amount,
-        ).transaction,
-    );
-  const call = (data: Hex, value = 0n): PreparedTransaction => ({
-    chain_id: chainId,
-    to: positionsAddress,
-    data,
-    value: value.toString(),
+  const approve = (kind: "approval" | "allowance_cleanup") =>
+    erc20Sides.map(({ token, amount }) => ({
+      kind,
+      transaction: erc20Approval(
+        chainId,
+        token,
+        positionsAddress,
+        kind === "approval" ? amount : 0n,
+      ).transaction,
+    }));
+  const call = (data: Hex, value = 0n) => ({
+    kind: "execution" as const,
+    transaction: {
+      chain_id: chainId,
+      to: positionsAddress,
+      data,
+      value: value.toString(),
+    },
+    revertDecode: errorResultDecodePlan(POSITIONS_DEPOSIT_ABI),
   });
   const refundCall = encodeFunctionData({
     abi: POSITIONS_DEPOSIT_ABI,
     functionName: "refundNativeToken",
   });
+  return [
+    ...approve("approval"),
+    ...(input.initializeCall == null ? [] : [call(input.initializeCall)]),
+    ...priceCheckTransactions({
+      chainId,
+      poolKey,
+      checkedPrices: bounds.checkedPrices,
+    }).map((transaction) => ({
+      kind: "execution" as const,
+      transaction,
+      revertDecode: errorResultDecodePlan(PRICE_CHECK_ERRORS_ABI),
+    })),
+    call(depositCall, nativeValue),
+    ...(nativeValue === 0n ? [] : [call(refundCall)]),
+    ...approve("allowance_cleanup"),
+  ];
+}
+
+/** The bounds as both deposit tools report them. */
+export function depositProtection(bounds: DepositBounds) {
+  const { checkedPrices } = bounds;
   return {
-    approvalTransactions: approve(),
-    transactions: [
-      ...(input.initializeCall == null ? [] : [call(input.initializeCall)]),
-      call(depositCall, nativeValue),
-      ...(nativeValue === 0n ? [] : [call(refundCall)]),
-    ],
-    cleanupTransactions: approve(0n),
+    minimum_liquidity: bounds.minimumLiquidity.toString(),
+    price_check: checkedPrices && {
+      minimum_sqrt_ratio: checkedPrices.low.toString(),
+      maximum_sqrt_ratio: checkedPrices.high.toString(),
+    },
+    accepted_pool_price_move_bps: bounds.acceptedMoveBps,
+    worst_case_loss_bps: bounds.worstCaseLossBps,
   };
+}
+
+/** What the reported bounds mean, for the kind of protection in the plan. */
+export function depositProtectionNote({ checkedPrices }: DepositBounds) {
+  return `${
+    checkedPrices === null
+      ? "No on-chain price check is known to work for this pool, so only minimum_liquidity bounds the price, and it can leave far less room on one side than slippage_bps."
+      : "The plan's two quote calls revert the whole batch unless the pool price is within price_check (Q128 square roots); they move no tokens."
+  } worst_case_loss_bps is the most of the deposit someone could take by moving the pool price that far and back, if the expected price is the market's. This caps front-running; it does not prevent it.`;
 }
 
 /** The pending ownerOf read an add_liquidity plan is checked against. */
@@ -673,51 +735,21 @@ export async function prepareLpPositionDeposit(
   const sqrtPrice = isInitialized
     ? unsigned(sqrtRatioValue as string, "sqrt_ratio")
     : toSqrtRatio(input.initialTick as number, "evm");
-  const liquidityAtIndexedPrice = maxLiquidityForTokenAmounts({
+  const range = {
     sqrtPrice,
     sqrtPriceLower: toSqrtRatio(input.tickLower, "evm"),
     sqrtPriceUpper: toSqrtRatio(input.tickUpper, "evm"),
-    amountBase: maxAmount0,
-    amountQuote: maxAmount1,
+  };
+  const bounds = depositBounds({
+    maximum: { amount0: maxAmount0, amount1: maxAmount1 },
+    range,
+    toleranceBps: input.slippageBps,
+    checksPrice: canCheckPoolPrice(input.chainId, pool.pool_key.config),
   });
-  if (liquidityAtIndexedPrice <= 0n || liquidityAtIndexedPrice > MAX_U128) {
+  if (bounds === null || bounds.expectedLiquidity > MAX_U128) {
     throw new ServiceError(
       "invalid_liquidity",
-      "The supplied amounts and range do not produce positive uint128 liquidity at the indexed price",
-    );
-  }
-  const sqrtPriceLower = toSqrtRatio(input.tickLower, "evm");
-  const sqrtPriceUpper = toSqrtRatio(input.tickUpper, "evm");
-  const priceSlippageFactor = BigInt(10_000 + input.slippageBps);
-  const sqrtPriceSquared = sqrtPrice * sqrtPrice;
-  const minSlippageSqrtPrice = integerSqrt(
-    (sqrtPriceSquared * 10_000n) / priceSlippageFactor,
-  );
-  const maxSlippageSqrtPrice = integerSqrt(
-    (sqrtPriceSquared * priceSlippageFactor) / 10_000n,
-  );
-  const liquidityAtMinSlippagePrice = maxLiquidityForTokenAmounts({
-    sqrtPrice: minSlippageSqrtPrice,
-    sqrtPriceLower,
-    sqrtPriceUpper,
-    amountBase: maxAmount0,
-    amountQuote: maxAmount1,
-  });
-  const liquidityAtMaxSlippagePrice = maxLiquidityForTokenAmounts({
-    sqrtPrice: maxSlippageSqrtPrice,
-    sqrtPriceLower,
-    sqrtPriceUpper,
-    amountBase: maxAmount0,
-    amountQuote: maxAmount1,
-  });
-  const minLiquidity =
-    liquidityAtMinSlippagePrice < liquidityAtMaxSlippagePrice
-      ? liquidityAtMinSlippagePrice
-      : liquidityAtMaxSlippagePrice;
-  if (minLiquidity <= 0n) {
-    throw new ServiceError(
-      "invalid_liquidity",
-      "Slippage-adjusted minimum liquidity must remain positive",
+      "The supplied amounts and range do not produce positive uint128 liquidity within slippage_bps of the indexed price",
     );
   }
 
@@ -730,18 +762,15 @@ export async function prepareLpPositionDeposit(
         functionName: "maybeInitializePool",
         args: [poolKey, input.initialTick as number],
       });
-  const { approvalTransactions, transactions, cleanupTransactions } =
-    positionsDepositTransactions({
-      chainId: input.chainId,
-      tokenId,
-      poolKey,
-      tickLower: input.tickLower,
-      tickUpper: input.tickUpper,
-      maxAmount0,
-      maxAmount1,
-      minLiquidity,
-      initializeCall,
-    });
+  const steps = positionsDepositSteps({
+    chainId: input.chainId,
+    tokenId,
+    poolKey,
+    tickLower: input.tickLower,
+    tickUpper: input.tickUpper,
+    bounds,
+    initializeCall,
+  });
   const tokens = await getTokens(
     env,
     {
@@ -767,29 +796,9 @@ export async function prepareLpPositionDeposit(
     bounds: { lower: input.tickLower, upper: input.tickUpper },
     max_amount0: maxAmount0.toString(),
     max_amount1: maxAmount1.toString(),
-    min_liquidity: minLiquidity.toString(),
-    approvals: approvalTransactions.map(transactionIdentity),
-    transactions: transactions.map(transactionIdentity),
-    cleanup: cleanupTransactions.map(transactionIdentity),
+    min_liquidity: bounds.minimumLiquidity.toString(),
+    steps: steps.map(({ transaction }) => transactionIdentity(transaction)),
   };
-  const depositArguments = {
-    ...(tokenId === undefined ? {} : { token_id: tokenId.toString() }),
-    pool_key: poolKey,
-    tick_lower: input.tickLower,
-    tick_upper: input.tickUpper,
-    max_amount0: maxAmount0.toString(),
-    max_amount1: maxAmount1.toString(),
-    min_liquidity: minLiquidity.toString(),
-  };
-  const approvalSelector = encodeFunctionData({
-    abi: erc20Abi,
-    functionName: "approve",
-    args: [positionsAddress, 0n],
-  }).slice(0, 10);
-  const refundSelector = encodeFunctionData({
-    abi: POSITIONS_DEPOSIT_ABI,
-    functionName: "refundNativeToken",
-  }).slice(0, 10);
 
   return {
     schema_version: "1",
@@ -838,10 +847,10 @@ export async function prepareLpPositionDeposit(
       resource_uri: `ekubo://contracts/evm/${input.chainId}/${positionsAddress}`,
     },
     liquidity_protection: {
-      expected_liquidity_at_indexed_price: liquidityAtIndexedPrice.toString(),
-      minimum_liquidity: minLiquidity.toString(),
+      expected_liquidity_at_indexed_price: bounds.expectedLiquidity.toString(),
       slippage_bps: input.slippageBps,
-      note: "Wallet simulation against current chain state is mandatory because the indexed price snapshot may be up to 180 seconds old.",
+      ...depositProtection(bounds),
+      note: `${depositProtectionNote(bounds)} Wallet simulation against current chain state is mandatory because the indexed price snapshot may be up to 180 seconds old.`,
     },
     onchain_validation: {
       owner: ownerValidation,
@@ -850,26 +859,9 @@ export async function prepareLpPositionDeposit(
     execution_plan: executionPlanFromSteps({
       chainId: input.chainId,
       sender,
-      steps: [
-        ...approvalTransactions.map((prepared) => ({
-          kind: "approval" as const,
-          transaction: prepared,
-        })),
-        ...transactions.map((prepared) => ({
-          kind: "execution" as const,
-          transaction: prepared,
-          revertDecode: errorResultDecodePlan(POSITIONS_DEPOSIT_ABI),
-        })),
-        ...cleanupTransactions.map((prepared) => ({
-          kind: "allowance_cleanup" as const,
-          transaction: prepared,
-        })),
-      ],
-      atomicBatchRequired:
-        approvalTransactions.length +
-          transactions.length +
-          cleanupTransactions.length >
-        1,
+      steps,
+      atomicBatchRequired: steps.length > 1,
+      simulationFailurePolicy: DEPOSIT_FAILURE_POLICY,
     }),
     wallet_handoff: {
       instruction:
@@ -1344,19 +1336,6 @@ export function normalizeAddress(value: string): Address {
       `address must fit in 20 bytes: ${value}`,
     );
   }
-}
-
-export function integerSqrt(value: bigint) {
-  if (value < 0n) throw new Error("square root input must be nonnegative");
-  if (value < 2n) return value;
-  let left = 1n;
-  let right = 1n << BigInt(Math.ceil(value.toString(2).length / 2));
-  while (left < right) {
-    const midpoint = (left + right + 1n) >> 1n;
-    if (midpoint <= value / midpoint) left = midpoint;
-    else right = midpoint - 1n;
-  }
-  return left;
 }
 
 export function unsigned(value: string | number, label: string) {

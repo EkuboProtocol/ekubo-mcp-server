@@ -2,7 +2,8 @@
 
 `prepare_lp_position_deposit_any_ratio` takes any amounts of a pool's two tokens,
 including only one, and any tick range. It works out how much to swap and returns
-one atomic plan: approvals, swap, deposit, native refund, allowance cleanup.
+one atomic plan: approvals, swap, price checks, deposit, native refund, allowance
+cleanup.
 
 It is a separate tool from `prepare_lp_position_deposit` because the two need
 different inputs and opposite guidance. The existing tool takes maxima, never
@@ -50,35 +51,31 @@ Both are required, have no server default and are never widened.
 | Argument | Bounds | Enforced by |
 | --- | --- | --- |
 | `swap_slippage_bps` | Swap output below its quote | The router's minimum output |
-| `deposit_slippage_bps` | Pool price away from the expected price when the deposit runs | The deposit's `minLiquidity` |
+| `deposit_slippage_bps` | Pool price away from the expected price when the deposit runs, up or down | On-chain price checks, see [LP deposit bounds](lp-deposit-bounds.md) |
 
-The Positions contract checks liquidity, not price, so the price bound is turned
-into the liquidity the amounts give at both of its edges, and the larger one is
-used. That makes the bound hold in both directions. `prepare_lp_position_deposit`
-uses the smaller, which can accept a move well past its tolerance towards the
-nearer end of an off-center range. An edge past the end of the range binds
-nothing, since every price beyond it gives the same position.
-
-The cost is less room on one side when the price is close to the end of the
-range. `accepted_pool_price_move_bps` gives the real room and a warning says when
-it is under 10 bps.
-
-`worst_case_loss_bps` is the share of the deposit a third party could take by
-moving the price as far as is accepted and back. At 100 bps it is about 2.3 bps
-for a range of ±10%, and it grows with the square of the tolerance and as the
-range narrows. It assumes the expected pool price is the market's;
+The deposit bound is the one `prepare_lp_position_deposit` uses: the same inputs
+give the same calls. It assumes the expected pool price is the market's;
 `above_swap_price_bps` shows whether it is.
+
+Front-running the swap can cost up to `swap_slippage_bps` of its output, in
+addition to the deposit's `worst_case_loss_bps`.
 
 ## When the swap uses the same pool
 
 An Ekubo quote states what each hop puts in and its fees. The server walks the
 pool's indexed ticks with that to estimate the price the swap leaves, sizes the
 deposit there, and centers the deposit bound on it. The move is reported and
-warned about from 1%. The bound is not widened for it: if the estimate is wrong by
+warned about from 1%, with what the deposit loses if trading brings the price
+back. That loss and the swap's own price impact happen without any attacker, so
+`worst_case_loss_bps` leaves them out. The bound is not widened for it: if the estimate is wrong by
 more than the bound, the plan reverts.
 
-0x names the venues it fills from but not the pools. If Ekubo is among them the
-result says the pool may be used and that the move is unknown.
+0x names the venues it fills from but not the pools or how far it moves them. On
+a fork, a 1 ETH swap for EKUBO through 0x moved the target pool past a 1%
+tolerance by itself, so the plan reverted with nobody attacking. So 0x is asked to
+leave Ekubo's v3 pools out (`excludedSources=Ekubo_V3`), and Ekubo's own quotes
+cover them. If an answer still names Ekubo, the result says that the pool may be
+used and that the move is unknown.
 
 ## Checks on 0x transactions
 
@@ -99,6 +96,8 @@ AllowanceHolder limits it to the amount sold. A refused quote is reported in
 - **Prices instead of ticks.** See [LP position bounds](lp-position-bounds.md)
   for the conversion.
 - **Wallets without atomic batches.** `atomicity.without_atomic_batch` gives the
-  swap call and the deposit call to make after measuring what arrived.
+  swap call and the deposit call to make after measuring what arrived. The deposit
+  plan needs an atomic batch as well: sent one by one, its price checks protect
+  nothing and anyone could take the native refund.
 - **Tokens that take a fee on transfer.** Less than the minimum arrives, so the
   deposit reverts or draws on the sender's other balance of that token.

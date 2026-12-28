@@ -3,7 +3,6 @@ import { toSqrtRatio } from "@ekubo/sdk";
 import { decodeFunctionData, encodeFunctionData, erc20Abi, getAddress, keccak256, parseAbi, stringToHex } from "viem";
 import {
   amountsAfterSwap,
-  depositTerms,
   liquidityFor,
   type PairAmounts,
   planRatioSwap,
@@ -13,10 +12,11 @@ import {
   sqrtPriceAfterInputs,
 } from "../src/any-ratio-math.js";
 import { ARTIFACT_TTL_SECONDS } from "../src/artifact-store.js";
+import { depositBounds, trimToRatio } from "../src/deposit-bounds.js";
 import worker from "../src/index.js";
 import { POSITIONS_DEPOSIT_ABI } from "../src/liquidity.js";
 import { derivePoolId } from "../src/pools.js";
-import { YUL_ROUTER_ADDRESS } from "../src/yul-router.js";
+import { YUL_ROUTER_ABI, YUL_ROUTER_ADDRESS } from "../src/yul-router.js";
 import { fakeArtifactStore } from "./fake-d1.js";
 
 const E18 = 10n ** 18n;
@@ -33,6 +33,10 @@ const swapAtPoolPrice = (amounts: PairAmounts, prices: RangePrices) => {
     : (swap.amount * denominator) / numerator;
   return amountsAfterSwap(amounts, { sellToken0: swap.sellToken0, sold: swap.amount, bought });
 };
+
+/** The bounds of a pool whose price a plan cannot check on chain. */
+const depositTerms = (maximum: PairAmounts, prices: RangePrices, toleranceBps: number) =>
+  depositBounds({ maximum, range: prices, toleranceBps, checksPrice: false });
 
 describe("any-ratio maths", () => {
   const cases: [string, PairAmounts, RangePrices][] = [
@@ -108,12 +112,12 @@ describe("any-ratio maths", () => {
     const prices = range(0, -100_000, 100_000);
     const after = swapAtPoolPrice({ amount0: E18, amount1: 0n }, prices);
     const terms = depositTerms(after, prices, 100)!;
-    const [a, b, L] = [Math.exp(-0.05), Math.exp(0.05), Number(terms.minimumLiquidity)];
+    const [a, b] = [Math.exp(-0.05), Math.exp(0.05)];
     const losses = [terms.acceptedMoveBps.down!, terms.acceptedMoveBps.up!].map((bps) => {
       const s = Math.sqrt(1 + bps / 10_000);
-      const paid = L * (1 / s - 1 / b) + L * (s - a);
-      const worth = L * (1 - 1 / b) + L * (1 - a);
-      return ((paid - worth) / Number(terms.maximum.amount0 + terms.maximum.amount1)) * 10_000;
+      const paid = 1 / s - 1 / b + (s - a);
+      const worth = 1 - 1 / b + (1 - a);
+      return ((paid - worth) / paid) * 10_000;
     });
     expect(terms.worstCaseLossBps).toBeCloseTo(Math.max(...losses), 1);
     expect(terms.worstCaseLossBps).toBeGreaterThan(0);
@@ -320,9 +324,12 @@ const args = {
 };
 const POSITIONS_CALLS = ["mintAndDeposit", "deposit", "refundNativeToken"];
 
+const isPriceCheck = (data: string) => data.startsWith(encodeFunctionData({ abi: YUL_ROUTER_ABI, functionName: "quote", args: ["0x"] }).slice(0, 10));
+
 function describeSteps(plan: Json) {
   return plan.ordered_steps.map((step: Json) => {
     const { to, data } = step.transaction;
+    if (to === YUL_ROUTER_ADDRESS && isPriceCheck(data)) return "check price";
     if (to === YUL_ROUTER_ADDRESS || to === HOLDER) return "swap";
     const { functionName, args: [spender, amount] = [] } = decodeFunctionData({ abi: [...erc20Abi, ...POSITIONS_DEPOSIT_ABI], data }) as unknown as { functionName: string; args?: any[] };
     return functionName === "approve" ? `approve ${spender === YUL_ROUTER_ADDRESS || spender === HOLDER ? "swap" : "positions"}${amount === 0n ? " 0" : ""}` : functionName;
@@ -363,7 +370,7 @@ describe("any-ratio deposit through MCP", () => {
   it("mints from the native token alone in one atomic plan", async () => {
     const world = mockWorld();
     const { value, plan } = await success(args);
-    expect(describeSteps(plan)).toEqual(["swap", "approve positions", "mintAndDeposit", "refundNativeToken", "approve positions 0"]);
+    expect(describeSteps(plan)).toEqual(["swap", "approve positions", "check price", "check price", "mintAndDeposit", "refundNativeToken", "approve positions 0"]);
     expect(plan.required_capabilities).toEqual(["atomic_batch"]);
     expect(value.atomicity.required).toBe(true);
     const { swap, deposit } = value.terms;
@@ -384,6 +391,8 @@ describe("any-ratio deposit through MCP", () => {
     // One indicative round, then one firm round.
     expect(world.quotes().map((url) => url.hostname).sort()).toEqual(["api.0x.org", "api.0x.org", "quoter.test", "quoter.test"]);
     expect(world.quotes().filter((url) => url.searchParams.has("taker"))).toHaveLength(1);
+    // 0x cannot say how far it would move the target pool, so it is kept out of Ekubo's.
+    expect(world.quotes().filter((url) => url.hostname === "api.0x.org").map((url) => url.searchParams.get("excludedSources"))).toEqual(["Ekubo_V3", "Ekubo_V3"]);
   });
 
   it("keeps the two tolerances apart", async () => {
@@ -402,7 +411,7 @@ describe("any-ratio deposit through MCP", () => {
   it("adds to an existing position from the ERC-20 alone, with an owner check", async () => {
     mockWorld();
     const { value, plan } = await success({ ...args, mode: "add_liquidity", token_id: "42", amount0: "0", amount1: E18.toString() });
-    expect(describeSteps(plan)).toEqual(["approve swap", "swap", "approve positions", "deposit", "refundNativeToken", "approve positions 0"]);
+    expect(describeSteps(plan)).toEqual(["approve swap", "swap", "approve positions", "check price", "check price", "deposit", "refundNativeToken", "approve positions 0"]);
     expect(depositArgs(plan).list[0]).toBe(42n);
     expect(value.action).toBe("ekubo_any_ratio_add_lp_liquidity");
     expect(value.onchain_validation.owner.expected_owner).toBe(OWNER);
@@ -415,10 +424,10 @@ describe("any-ratio deposit through MCP", () => {
     const above = await success({ ...args, tick_lower: 50_000, tick_upper: 90_000, amount0: "0", amount1: E18.toString() });
     expect(above.value.terms.swap.amount_sold).toBe(E18.toString());
     expect(depositArgs(above.plan).max1).toBe(0n);
-    expect(describeSteps(above.plan)).toEqual(["approve swap", "swap", "mintAndDeposit", "refundNativeToken"]);
+    expect(describeSteps(above.plan)).toEqual(["approve swap", "swap", "check price", "check price", "mintAndDeposit", "refundNativeToken"]);
     const below = await success({ ...args, tick_lower: -90_000, tick_upper: -50_000 });
     expect(depositArgs(below.plan).max0).toBe(0n);
-    expect(describeSteps(below.plan)).toEqual(["swap", "approve positions", "mintAndDeposit", "approve positions 0"]);
+    expect(describeSteps(below.plan)).toEqual(["swap", "approve positions", "check price", "check price", "mintAndDeposit", "approve positions 0"]);
   });
 
   it("asks for no quote when the amounts already fit", async () => {
@@ -428,7 +437,40 @@ describe("any-ratio deposit through MCP", () => {
     expect(value.terms.swap).toBeNull();
     expect(value.terms.pool_price).toMatchObject({ swap_uses_target_pool: "no", expected_move_from_swap_bps: 0, above_swap_price_bps: null });
     expect(value.atomicity.without_atomic_batch).toBeNull();
-    expect(describeSteps(plan)).toEqual(["approve positions", "mintAndDeposit", "refundNativeToken", "approve positions 0"]);
+    expect(describeSteps(plan)).toEqual(["approve positions", "check price", "check price", "mintAndDeposit", "refundNativeToken", "approve positions 0"]);
+  });
+
+  it("bounds a deposit exactly as prepare_lp_position_deposit does", async () => {
+    // The Fynd extension takes signed swaps only, so its price cannot be checked.
+    const signed = keyFor(NATIVE, USDC, "0x550CFe1292d0D9c0d28f232b3F42Edb4439B1D09");
+    for (const [pool, isChecked] of [[TARGET, true], [signed, false]] as const) {
+      for (const mode of [{}, { mode: "add_liquidity", token_id: "42" }]) {
+        const { spy } = mockWorld({ pool });
+        const shared = { ...args, ...mode, pool_id: pool.pool_id, tick_lower: -290_000, tick_upper: 50_000 };
+        const fits = trimToRatio({ amount0: E18, amount1: 10n * E18 }, range(0, -290_000, 50_000));
+        const anyRatio = await success({ ...shared, amount0: fits.amount0.toString(), amount1: fits.amount1.toString() });
+        expect(anyRatio.value.terms.swap).toBeNull();
+        const encoded = depositArgs(anyRatio.plan);
+        const { amount0: _0, amount1: _1, swap_slippage_bps: _s, deposit_slippage_bps: slippage, ...rest } = shared;
+        const result = await rpc("tools/call", { name: "prepare_lp_position_deposit", arguments: {
+          ...rest, max_amount0: encoded.max0.toString(), max_amount1: encoded.max1.toString(), slippage_bps: slippage,
+        } });
+        expect(result.isError, JSON.stringify(result)).toBeUndefined();
+        const exact = content(result);
+        const plan = await (await fetchArtifact(exact.execution_plan_reference.url)).json() as Json;
+        const calls = (value: Json) => value.ordered_steps.map(({ transaction }: Json) => [transaction.to, transaction.data, transaction.value]);
+        expect(calls(plan)).toEqual(calls(anyRatio.plan));
+        expect(describeSteps(plan).includes("check price")).toBe(isChecked);
+        const { deposit, notes } = anyRatio.value.terms;
+        const { accepted_pool_price_move_bps: room, worst_case_loss_bps: loss, price_check: check, minimum_liquidity: minimum } = deposit;
+        expect(exact.liquidity_protection).toMatchObject({ accepted_pool_price_move_bps: room, worst_case_loss_bps: loss, price_check: check, minimum_liquidity: minimum });
+        expect(notes.join(" ")).toContain("does not prevent it");
+        expect(room.up).toBeCloseTo(100, 0);
+        if (isChecked) expect(room.down).toBeCloseTo(-99, 0);
+        else expect(room.down).toBeGreaterThan(-30);
+        spy.mockRestore();
+      }
+    }
   });
 
   it("takes the highest guaranteed output and itemizes its fees", async () => {
@@ -485,13 +527,16 @@ describe("any-ratio deposit through MCP", () => {
     // About 0.5 of 20 units of liquidity: -5% in price.
     expect(price.expected_move_from_swap_bps).toBeLessThan(-300);
     expect(price.expected_move_from_swap_bps).toBeGreaterThan(-600);
-    expect(value.terms.warnings.join(" ")).toContain("expected to move this pool's price");
+    expect(value.terms.warnings.join(" ")).toMatch(/expected to move this pool's price .* the deposit loses about [1-9][0-9.]* bps/);
     // At the moved price the range takes more token0 than at the indexed one.
     expect(BigInt(deposit.expected_amount0)).toBeGreaterThan(BigInt(deposit.expected_amount1));
     const encoded = depositArgs(plan);
     const liquidityAt = (sqrtPrice: bigint) => liquidityFor({ amount0: encoded.max0, amount1: encoded.max1 }, { sqrtPrice, sqrtPriceLower: at(-100_000), sqrtPriceUpper: at(100_000) });
     expect(liquidityAt(BigInt(price.expected_sqrt_ratio))).toBeGreaterThanOrEqual(encoded.minimum);
-    expect(liquidityAt(at(0))).toBeLessThan(encoded.minimum);
+    expect(encoded.minimum).toBeGreaterThan(0n);
+    // The checks are centered there too, so the indexed price is past them.
+    expect(BigInt(deposit.price_check.minimum_sqrt_ratio)).toBeLessThan(BigInt(price.expected_sqrt_ratio));
+    expect(BigInt(deposit.price_check.maximum_sqrt_ratio)).toBeLessThan(at(0));
   });
 
   it("does not claim to know a move the provider does not state", async () => {
@@ -522,6 +567,7 @@ describe("any-ratio deposit through MCP", () => {
     const { value } = await success({ ...args, mode: "add_liquidity", token_id: "42", amount1: "1000" });
     const { instruction, steps } = value.atomicity.without_atomic_batch;
     expect(instruction).toContain("Never send this plan's steps one by one");
+    expect(instruction).toContain("cannot deposit safely");
     expect(steps.map((step: Json) => step.tool)).toEqual(["get_quotes_with_plans", "prepare_lp_position_deposit"]);
     expect(steps[0].arguments).toEqual({
       chain_id: "8453", token_in: NATIVE, token_out: USDC, quote_type: "exact_input",

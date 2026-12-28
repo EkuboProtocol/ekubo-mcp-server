@@ -1,14 +1,11 @@
 import {
   amount0Delta,
   amount1Delta,
-  liquidityToAmountBase,
-  liquidityToAmountQuote,
   maxLiquidityForTokenAmounts,
   nextSqrtRatioFromAmount0,
   nextSqrtRatioFromAmount1,
   toSqrtRatio,
 } from "@ekubo/sdk";
-import { integerSqrt } from "./liquidity.js";
 
 /** Square roots of token1-per-token0 base-unit prices, in Q128. */
 export interface RangePrices {
@@ -33,14 +30,27 @@ export interface RatioSwap {
   amount: bigint;
 }
 
-const Q128 = 1n << 128n;
-const Q256 = 1n << 256n;
-const BPS = 10_000n;
+export const Q128 = 1n << 128n;
+export const Q256 = 1n << 256n;
+export const BPS = 10_000n;
 
-const clamp = (value: bigint, low: bigint, high: bigint) =>
+export const clamp = (value: bigint, low: bigint, high: bigint) =>
   value < low ? low : value > high ? high : value;
 
-const smaller = (a: bigint, b: bigint) => (a < b ? a : b);
+export const smaller = (a: bigint, b: bigint) => (a < b ? a : b);
+
+export function integerSqrt(value: bigint) {
+  if (value < 0n) throw new Error("square root input must be nonnegative");
+  if (value < 2n) return value;
+  let left = 1n;
+  let right = 1n << BigInt(Math.ceil(value.toString(2).length / 2));
+  while (left < right) {
+    const midpoint = (left + right + 1n) >> 1n;
+    if (midpoint <= value / midpoint) left = midpoint;
+    else right = midpoint - 1n;
+  }
+  return left;
+}
 
 export function poolPrice(sqrtPrice: bigint): PriceFraction {
   return { numerator: sqrtPrice * sqrtPrice, denominator: Q256 };
@@ -55,7 +65,7 @@ export function liquidityFor(amounts: PairAmounts, range: RangePrices): bigint {
 }
 
 /** The amounts one unit of liquidity takes at the range's price, in Q256. */
-function amountsPerLiquidity(range: RangePrices) {
+export function amountsPerLiquidity(range: RangePrices) {
   const { sqrtPriceLower: lower, sqrtPriceUpper: upper } = range;
   const price = clamp(range.sqrtPrice, lower, upper);
   return {
@@ -226,145 +236,4 @@ function applyInput(pool: PoolSnapshot, input: PoolInput): boolean {
     if (pool.liquidity < 0n) return false;
   }
   return true;
-}
-
-export interface DepositTerms {
-  maximum: PairAmounts;
-  expected: PairAmounts;
-  expectedLiquidity: bigint;
-  minimumLiquidity: bigint;
-  /**
-   * How far the pool price can be from the expected one with the deposit still
-   * going through. Null on a side where every further price is past the
-   * range's edge and so gives the same position as the edge does.
-   */
-  acceptedMoveBps: { down: number | null; up: number | null };
-  /**
-   * The largest part of the deposit's value a third party could take by moving
-   * the pool's price before it and back after.
-   */
-  worstCaseLossBps: number;
-}
-
-/**
- * The deposit of these amounts at the range's price, bounded by a price
- * tolerance. Null when the amounts are too small to give any liquidity.
- */
-export function depositTerms(
-  available: PairAmounts,
-  range: RangePrices,
-  toleranceBps: number,
-): DepositTerms | null {
-  const maximum = trimToRatio(available, range);
-  const expectedLiquidity = liquidityFor(maximum, range);
-  const minimumLiquidity = liquidityFloor(maximum, range, toleranceBps);
-  if (minimumLiquidity <= 0n || expectedLiquidity < minimumLiquidity) {
-    return null;
-  }
-  const { sqrtPrice, sqrtPriceLower: lower, sqrtPriceUpper: upper } = range;
-  const within = clamp(sqrtPrice, lower, upper);
-  // The prices at which one side's maximum just covers the liquidity floor.
-  const lowest =
-    (upper * minimumLiquidity * Q128) /
-    (minimumLiquidity * Q128 + maximum.amount0 * upper);
-  const highest = lower + (maximum.amount1 * Q128) / minimumLiquidity;
-  const moveBps = (edge: bigint) =>
-    priceDifferenceBps(poolPrice(edge), poolPrice(sqrtPrice));
-  return {
-    maximum,
-    expected: {
-      amount0: liquidityToAmountBase({
-        sqrtPriceLower: within,
-        sqrtPriceUpper: upper,
-        liquidity: expectedLiquidity,
-      }),
-      amount1: liquidityToAmountQuote({
-        sqrtPriceLower: lower,
-        sqrtPriceUpper: within,
-        liquidity: expectedLiquidity,
-      }),
-    },
-    expectedLiquidity,
-    minimumLiquidity,
-    acceptedMoveBps: {
-      down: lowest <= lower ? null : moveBps(lowest),
-      up: highest >= upper ? null : moveBps(highest),
-    },
-    worstCaseLossBps: Math.max(
-      lossBps(maximum, range, clamp(lowest, lower, upper)),
-      lossBps(maximum, range, clamp(highest, lower, upper)),
-    ),
-  };
-}
-
-/** Drops the part of one side the range cannot take at its price. */
-function trimToRatio(available: PairAmounts, range: RangePrices): PairAmounts {
-  const { sqrtPrice, sqrtPriceLower: lower, sqrtPriceUpper: upper } = range;
-  if (sqrtPrice <= lower) return { amount0: available.amount0, amount1: 0n };
-  if (sqrtPrice >= upper) return { amount0: 0n, amount1: available.amount1 };
-  const liquidity = liquidityFor(available, range);
-  return {
-    amount0: smaller(
-      available.amount0,
-      amount0Delta(sqrtPrice, upper, liquidity, true),
-    ),
-    amount1: smaller(
-      available.amount1,
-      amount1Delta(lower, sqrtPrice, liquidity, true),
-    ),
-  };
-}
-
-/**
- * The least liquidity that keeps the pool's price within the tolerance.
- *
- * The contract only checks liquidity, so a tolerance has to be expressed as the
- * liquidity these amounts give at its edges. Taking the larger of the two
- * makes both edges binding. An edge past the end of the range binds nothing:
- * every price beyond it gives the position the range's end gives.
- */
-function liquidityFloor(
-  maximum: PairAmounts,
-  range: RangePrices,
-  toleranceBps: number,
-): bigint {
-  const { sqrtPrice, sqrtPriceLower: lower, sqrtPriceUpper: upper } = range;
-  const at = (price: bigint) =>
-    liquidityFor(maximum, { ...range, sqrtPrice: price });
-  if (sqrtPrice <= lower || sqrtPrice >= upper) return at(sqrtPrice);
-  const factor = BPS + BigInt(toleranceBps);
-  const squared = sqrtPrice * sqrtPrice;
-  const low = integerSqrt((squared * BPS) / factor);
-  const high = integerSqrt((squared * factor) / BPS);
-  const floors = [
-    ...(low > lower ? [at(low)] : []),
-    ...(high < upper ? [at(high)] : []),
-  ];
-  if (floors.length === 0) return smaller(at(low), at(high));
-  return floors.reduce((a, b) => (a > b ? a : b));
-}
-
-/**
- * What is lost by depositing at `depositPrice` and having the price return.
- *
- * Holding L from lower to upper, L * (s' - s)^2 / s' is the difference in
- * token1 between what the deposit puts in at s' and what it is worth at s.
- */
-function lossBps(
-  maximum: PairAmounts,
-  range: RangePrices,
-  depositPrice: bigint,
-): number {
-  const price = clamp(
-    range.sqrtPrice,
-    range.sqrtPriceLower,
-    range.sqrtPriceUpper,
-  );
-  const liquidity = liquidityFor(maximum, { ...range, sqrtPrice: depositPrice });
-  const value =
-    (maximum.amount0 * price * price) / Q256 + maximum.amount1;
-  if (value === 0n) return 0;
-  const loss =
-    (liquidity * (depositPrice - price) ** 2n) / (depositPrice * Q128);
-  return Number((loss * 1_000_000n) / value) / 100;
 }

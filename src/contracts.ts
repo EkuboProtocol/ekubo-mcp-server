@@ -75,6 +75,10 @@ const YUL_ROUTER_CHAIN_IDS = new Set([
   "11155420",
 ]);
 
+export function hasYulRouter(chainId: string): boolean {
+  return YUL_ROUTER_CHAIN_IDS.has(chainId);
+}
+
 // evm-contracts v3.2.0 rebuilt the managers with a newer Solidity compiler,
 // which changed their init code and so moved their CREATE2 addresses. Chains
 // deployed before the recompile run the original managers, chains deployed

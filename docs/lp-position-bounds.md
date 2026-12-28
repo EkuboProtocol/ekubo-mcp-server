@@ -1,6 +1,6 @@
 # LP Position Bounds and Tick Calculations
 
-When creating concentrated liquidity positions using `prepare_lp_position_deposit`, correct tick selection requires understanding how Ekubo ticks encode prices that account for token decimal differences.
+When creating concentrated liquidity positions using `prepare_lp_position_deposit`, correct tick selection requires understanding how Ekubo ticks encode prices that account for token decimal differences. For how a deposit's price tolerance is enforced, see [LP deposit bounds](lp-deposit-bounds.md).
 
 ## Tick Definition
 

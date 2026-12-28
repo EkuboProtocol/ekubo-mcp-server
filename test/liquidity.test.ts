@@ -177,9 +177,11 @@ describe("LP position preparation", () => {
     expect(planTransactions(result)[0]?.to).toBe(
       "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168",
     );
-    expect(planValues(result)).toEqual(["0", "100000000000000", "0", "0"]);
+    expect(planValues(result)).toEqual(["0", "0", "0", "100000000000000", "0", "0"]);
     expect(planFunctions(result, ALL_ABI)).toEqual([
       "approve",
+      "quote",
+      "quote",
       "mintAndDeposit",
       "refundNativeToken",
       "approve",
@@ -189,6 +191,8 @@ describe("LP position preparation", () => {
       planStepKinds(result),
     ).toEqual([
       "approval",
+      "execution",
+      "execution",
       "execution",
       "execution",
       "allowance_cleanup",
@@ -257,7 +261,7 @@ describe("LP position preparation", () => {
     expect(
       BigInt(result.liquidity_protection.minimum_liquidity),
     ).toBeGreaterThan(0n);
-    expect(result.execution_plan.ordered_steps[2]?.revert_decode).toMatchObject({
+    expect(result.execution_plan.ordered_steps[4]?.revert_decode).toMatchObject({
       kind: "error_result",
       required: false,
       abi: expect.arrayContaining([
@@ -328,11 +332,13 @@ describe("LP position preparation", () => {
     expect(planFunctions(result, ALL_ABI)).toEqual([
       "approve",
       "maybeInitializePool",
+      "quote",
+      "quote",
       "mintAndDeposit",
       "refundNativeToken",
       "approve",
     ]);
-    expect(planTransactions(result)).toHaveLength(5);
+    expect(planTransactions(result)).toHaveLength(7);
   });
 
   it("mints through the recompiled Positions on a post-recompile chain", async () => {
@@ -694,6 +700,8 @@ describe("LP position preparation", () => {
     expect(planFunctions(result, ALL_ABI)).toEqual([
       "approve",
       "approve",
+      "quote",
+      "quote",
       "mintAndDeposit",
       "refundNativeToken",
       "approve",
@@ -701,6 +709,8 @@ describe("LP position preparation", () => {
     expect(planStepKinds(result)).toEqual([
       "approval",
       "approval",
+      "execution",
+      "execution",
       "execution",
       "execution",
       "allowance_cleanup",

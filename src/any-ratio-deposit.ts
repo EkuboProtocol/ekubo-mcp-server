@@ -8,11 +8,8 @@ import {
   parseAbi,
   stringToHex,
 } from "viem";
-import { errorResultDecodePlan } from "./abi-decode.js";
 import {
   amountsAfterSwap,
-  type DepositTerms,
-  depositTerms,
   type PairAmounts,
   planRatioSwap,
   poolPrice,
@@ -26,6 +23,13 @@ import {
   swapPrice,
 } from "./any-ratio-math.js";
 import { positionsV3Address } from "./contracts.js";
+import {
+  canCheckPoolPrice,
+  type DepositBounds,
+  depositBounds,
+  lossIfPriceMovesTo,
+  trimToRatio,
+} from "./deposit-bounds.js";
 import {
   type CandidateFailure,
   type Env,
@@ -46,10 +50,12 @@ import {
 import {
   assertLiquidityExtensionActive,
   assertTickSpacing,
+  DEPOSIT_FAILURE_POLICY,
+  depositProtection,
+  depositProtectionNote,
   normalizeAddress,
-  POSITIONS_DEPOSIT_ABI,
   positionOwnerValidation,
-  positionsDepositTransactions,
+  positionsDepositSteps,
   uint128,
   unsigned,
   V3_CORE_ADDRESS,
@@ -126,12 +132,20 @@ const ALLOWANCE_HOLDER_ABI = parseAbi([
 const SETTLER_ABI = parseAbi([
   "function execute((address recipient, address buyToken, uint256 minAmountOut) slippage, bytes[] actions, bytes32 zid) payable returns (bool)",
 ]);
+/**
+ * 0x's name for Ekubo's v3 pools. It does not say which pools a route fills
+ * from or how far it moves them, and a swap that moves the target pool past the
+ * deposit's tolerance reverts the plan. Ekubo's own quotes cover those pools
+ * and say what goes through each.
+ */
+const ZERO_X_EKUBO_SOURCE = "Ekubo_V3";
 /** From here a price gap or move is worth telling the user about. */
 const NOTABLE_BPS = 100;
 /** Less accepted price movement than this and ordinary trading can revert it. */
 const TIGHT_BPS = 10;
 
 const FAILURE_POLICY: SimulationFailurePolicy = {
+  ...DEPOSIT_FAILURE_POLICY,
   rpc_error: {
     action: "retry_same_plan",
     instruction:
@@ -141,11 +155,6 @@ const FAILURE_POLICY: SimulationFailurePolicy = {
     action: "reprepare_plan",
     instruction:
       "The swap fell below its minimum output or the pool price left the deposit tolerance. The batch is atomic, so nothing was swapped or deposited. Prepare again for a fresh quote with the same tolerances; only the user can widen either one.",
-  },
-  simulation_setup_error: {
-    action: "user_review",
-    instruction:
-      "Check the wallet, network and simulation environment before preparing again.",
   },
 };
 
@@ -166,7 +175,12 @@ export async function prepareAnyRatioDeposit(
     sqrtPrice: swap?.effect.sqrtPrice ?? pool.sqrtPrice,
   };
   const guaranteed = amountsAfterSwap(input.amounts, swapAmounts(swap, true));
-  const terms = depositTerms(guaranteed, range, input.depositSlippageBps);
+  const terms = depositBounds({
+    maximum: trimToRatio(guaranteed, range),
+    range,
+    toleranceBps: input.depositSlippageBps,
+    checksPrice: canCheckPoolPrice(input.chainId, pool.poolKey.config),
+  });
   if (terms === null) {
     throw new ServiceError(
       "invalid_liquidity",
@@ -343,6 +357,7 @@ function swapIntent(input: Validated, pool: TargetPool, swap: RatioSwap) {
     tokenOut: swap.sellToken0 ? token1 : token0,
     quoteType: "exact_input" as const,
     amount: swap.amount.toString(),
+    zeroXExcludedSources: ZERO_X_EKUBO_SOURCE,
   };
 }
 
@@ -631,38 +646,23 @@ interface Prepared {
   swap: FirmSwap | null;
   /** The range at the price the deposit is expected to meet. */
   range: RangePrices;
-  terms: DepositTerms;
+  terms: DepositBounds;
   tokens: unknown;
 }
 
 function anyRatioResult(prepared: Prepared) {
   const { input, pool, swap, terms } = prepared;
   const positionsAddress = positionsV3Address(input.chainId);
-  const deposit = positionsDepositTransactions({
-    chainId: input.chainId,
-    tokenId: input.tokenId,
-    poolKey: pool.poolKey,
-    tickLower: input.tickLower,
-    tickUpper: input.tickUpper,
-    maxAmount0: terms.maximum.amount0,
-    maxAmount1: terms.maximum.amount1,
-    minLiquidity: terms.minimumLiquidity,
-  });
   const steps: ExecutionPlanStepInput[] = [
     ...swapSteps(swap),
-    ...deposit.approvalTransactions.map((transaction) => ({
-      kind: "approval" as const,
-      transaction,
-    })),
-    ...deposit.transactions.map((transaction) => ({
-      kind: "execution" as const,
-      transaction,
-      revertDecode: errorResultDecodePlan(POSITIONS_DEPOSIT_ABI),
-    })),
-    ...deposit.cleanupTransactions.map((transaction) => ({
-      kind: "allowance_cleanup" as const,
-      transaction,
-    })),
+    ...positionsDepositSteps({
+      chainId: input.chainId,
+      tokenId: input.tokenId,
+      poolKey: pool.poolKey,
+      tickLower: input.tickLower,
+      tickUpper: input.tickUpper,
+      bounds: terms,
+    }),
   ];
   const action =
     input.mode === "mint_new"
@@ -799,10 +799,8 @@ function anyRatioTerms(prepared: Prepared) {
       maximum_amount0: terms.maximum.amount0.toString(),
       maximum_amount1: terms.maximum.amount1.toString(),
       expected_liquidity: terms.expectedLiquidity.toString(),
-      minimum_liquidity: terms.minimumLiquidity.toString(),
       slippage_bps: input.depositSlippageBps,
-      accepted_pool_price_move_bps: terms.acceptedMoveBps,
-      worst_case_loss_bps: terms.worstCaseLossBps,
+      ...depositProtection(terms),
     },
     expected_left_with_sender: {
       amount0: (expected.amount0 - terms.expected.amount0).toString(),
@@ -810,7 +808,7 @@ function anyRatioTerms(prepared: Prepared) {
     },
     notes: [
       ...swapNotes(swap),
-      "accepted_pool_price_move_bps is how far the pool price may be from the expected one with the deposit still succeeding; null means any further price on that side gives the same position as the range's edge. worst_case_loss_bps is the share of the deposit someone could take by moving the pool price that far and back.",
+      depositProtectionNote(terms),
     ],
     warnings: warnings(prepared, moved, gap),
   };
@@ -819,6 +817,7 @@ function anyRatioTerms(prepared: Prepared) {
 function swapNotes(swap: FirmSwap | null): string[] {
   if (swap === null) return [];
   return [
+    "Front-running the swap can cost up to swap.slippage_bps of its output, on top of the deposit's worst_case_loss_bps.",
     "The deposit is sized on swap.minimum_received; anything received above it, up to swap.expected_received, stays with the sender.",
     ...(swap.candidate.source === "0x"
       ? [
@@ -896,7 +895,7 @@ function warnings(
       : []),
     ...(Math.abs(moved) >= NOTABLE_BPS
       ? [
-          `The swap itself is expected to move this pool's price by ${moved} bps, and the deposit is made at the moved price.`,
+          `The swap itself is expected to move this pool's price by ${moved} bps, and the deposit is made at the moved price. If trading brings the price back, the deposit loses about ${lossIfPriceMovesTo(prepared.pool.sqrtPrice, prepared.range)} bps on top of the swap's own price impact; worst_case_loss_bps does not include either. A smaller amount or a deeper pool avoids it.`,
         ]
       : []),
     ...unknownMoveWarning(swap?.effect),
@@ -950,7 +949,7 @@ function atomicity(
     required: true,
     without_atomic_batch: {
       instruction:
-        "Never send this plan's steps one by one. Swap with step 1 and wait for its receipt, measure how much buy_token the sender's balance rose, then prepare step 2 with that measured amount and the unsold remainder, keeping native gas aside.",
+        "Never send this plan's steps one by one. Swap with step 1 and wait for its receipt, measure how much buy_token the sender's balance rose, then prepare step 2 with that measured amount and the unsold remainder, keeping native gas aside. Step 2's plan needs an atomic batch too: sent one by one, its price checks protect nothing and anyone could take the native refund. A wallet with no atomic batches cannot deposit safely; tell the user.",
       steps: [
         {
           tool: "get_quotes_with_plans",

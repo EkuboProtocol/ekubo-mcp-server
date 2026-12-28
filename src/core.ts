@@ -77,6 +77,8 @@ export interface QuoteIntent {
   tokenOut: Address;
   quoteType: EvmQuoterQuoteType;
   amount: string;
+  /** Comma-separated 0x source names its route must not use. */
+  zeroXExcludedSources?: string;
 }
 
 export interface SwapPreparationIntent extends QuoteIntent {
@@ -1143,6 +1145,8 @@ async function quoteZeroX(
     url.searchParams.set("recipient", getAddress(intent.recipient));
   if (intent.slippageBps !== undefined)
     url.searchParams.set("slippageBps", intent.slippageBps.toString());
+  if (intent.zeroXExcludedSources !== undefined)
+    url.searchParams.set("excludedSources", intent.zeroXExcludedSources);
   if (slippagePpm !== undefined)
     url.searchParams.set("slippagePpm", slippagePpm.toString());
 
