@@ -2,7 +2,6 @@ import {
   EVM_MAX_TICK,
   EVM_MIN_TICK,
   fixedSqrtRatioToFloat,
-  maxLiquidityForTokenAmounts,
   MAX_U128,
   toSqrtRatio,
 } from "@ekubo/sdk";

@@ -28,6 +28,11 @@ low  = isqrt(s² · 10000 / (10000 + bps))
 high = isqrt(s² · (10000 + bps) / 10000)     both rounded to Core's compact format
 ```
 
+Liquidity is computed exactly as the contract does, which floors
+`lower · upper / 2^128` before dividing for token0. The SDK's
+`maxLiquidityForTokenAmounts` floors later and can be one unit higher; as a floor,
+that would revert a one-sided deposit at an unchanged price.
+
 **With price checks.** Two calls right before the deposit, in the same atomic
 batch, revert unless the pool's price is within `[low, high]`. `minLiquidity` is
 the smallest nonzero liquidity the maxima give at `s`, `low` and `high`, so it
