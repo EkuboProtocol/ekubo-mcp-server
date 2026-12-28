@@ -165,6 +165,12 @@ additional upstream fields.
   multicall, shared-SDK liquidity math, a nonzero slippage floor, exact
   approvals/refunds/cleanup, decoded intent, wallet-policy requirements, and a
   signer-neutral execution plan; no Cast encoding is required
+- `prepare_lp_position_deposit_any_ratio` — deposit any amounts of a pool's two
+  tokens, including only one, into any tick range of an initialized v3 pool. The
+  server works out how much to swap, quotes Ekubo and 0x, and returns approvals,
+  swap, deposit, refund and cleanup as one atomic plan, with the terms to show
+  the user and the step-by-step route for a wallet that cannot batch. See
+  [Deposits from any amounts](docs/any-ratio-deposits.md)
 - `prepare_pool_initialization` — prepare a standalone, idempotent
   `maybeInitializePool` transaction for an exact v3 PoolKey and initial tick
   when initialization should not be bundled with the first position mint
@@ -602,8 +608,12 @@ and USDC at 6 decimals requires adjusting the price ratio by a factor of 10^(6-1
 before converting to ticks, resulting in tick values around -20M, not +76K. Incorrect
 tick calculations cause deposits to fail or create positions at unintended prices.
 
-If one side must be acquired first, prepare and execute that swap as a separate
-wallet plan. Wait for its successful receipt, measure the actual token balance,
+If the wallet holds only one side, or amounts that do not fit the range, call
+`prepare_lp_position_deposit_any_ratio` instead: it swaps and deposits in one
+atomic plan sized on the swap's guaranteed minimum.
+
+Otherwise, and always for a wallet that cannot execute an atomic batch, prepare
+and execute the swap as a separate wallet plan. Wait for its successful receipt, measure the actual token balance,
 reserve native gas, and only then size and prepare the LP deposit. Never use an
 unconfirmed quote output as though it were a settled wallet balance.
 
@@ -843,6 +853,7 @@ a user in a listed jurisdiction.
 
 The same `jurisdiction` object is attached to the results of
 `prepare_twamm_order`, `prepare_auction_create`, `prepare_lp_position_deposit`,
+`prepare_lp_position_deposit_any_ratio`,
 `prepare_fix_pool_price`, `prepare_oracle_capacity_expansion`, and
 `prepare_transfers` when it sends a Stock Token (labeled `sell`) or an
 unclassified ERC-20. Discovery is untouched: `list_tokens`, `get_token`, and

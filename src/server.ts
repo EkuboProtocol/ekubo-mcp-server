@@ -75,6 +75,7 @@ import {
   type PoolKeyInput,
 } from "./pools.js";
 import { getPosition } from "./positions.js";
+import { prepareAnyRatioDeposit } from "./any-ratio-deposit.js";
 import {
   prepareLpPositionDeposit,
   prepareLpPositionEarningsClaim,
@@ -584,6 +585,38 @@ export const prepareLpPositionDepositSchema = z
       input.pool_initialized !== false ||
       (input.pool_key !== undefined && input.initial_tick !== undefined),
     "an uninitialized pool requires pool_key and initial_tick",
+  );
+
+export const prepareAnyRatioDepositSchema = z
+  .object({
+    chain_id: chainId,
+    sender: address,
+    core_address: poolAddress.describe("v3 Core address"),
+    pool_id: uintLikeString.describe("Initialized v3 pool"),
+    mode: z.enum(["mint_new", "add_liquidity"]).default("mint_new"),
+    token_id: uintLikeString.optional().describe("add_liquidity only"),
+    tick_lower: z.number().int().min(-88_722_835).max(88_722_835),
+    tick_upper: z.number().int().min(-88_722_835).max(88_722_835),
+    amount0: uintString.describe("token0 base units to use; may be 0"),
+    amount1: uintString.describe("token1 base units to use; may be 0"),
+    swap_slippage_bps: z
+      .number()
+      .int()
+      .min(0)
+      .max(5_000)
+      .describe("User-selected bound on swap output below its quote"),
+    deposit_slippage_bps: z
+      .number()
+      .int()
+      .min(1)
+      .max(5_000)
+      .describe(
+        "User-selected bound on pool price movement at the deposit, separate from the swap's. The main loss risk: anyone can move a thin pool within it",
+      ),
+  })
+  .refine(
+    (input) => (input.mode === "add_liquidity") === (input.token_id !== undefined),
+    "mint_new must omit token_id; add_liquidity must provide token_id",
   );
 
 export const preparePoolInitializationSchema = z.object({
@@ -1630,8 +1663,15 @@ export const publicToolCatalog = [
     name: "prepare_lp_position_deposit",
     title: "Prepare an LP position deposit",
     description:
-      "Retired Ethereum MEVCapture v2.1 deposits are rejected; reads, claims and withdrawals remain available. Prepare a v3 position mint or add_liquidity, initializing a new pool at initial_tick when requested, with every approval, refund and cleanup step. Ekubo ticks use base 1.000001, so tick = ln(price in base units) x 10^6 and a Uniswap-style 1.0001 calculation is 100x too small. The token ratio follows the range and current price: do every swap first, re-read the tick with the pool's current_state_query, then mint once. If the wallet lacks one side, execute that swap separately and size the deposit from the measured balance after its receipt, never a quoted output. See ekubo://docs/lp-position-workflow.",
+      "Retired Ethereum MEVCapture v2.1 deposits are rejected; reads, claims and withdrawals remain available. Prepare a v3 position mint or add_liquidity, initializing a new pool at initial_tick when requested, with every approval, refund and cleanup step. Ekubo ticks use base 1.000001, so tick = ln(price in base units) x 10^6 and a Uniswap-style 1.0001 calculation is 100x too small. The token ratio follows the range and current price: do every swap first, re-read the tick with the pool's current_state_query, then mint once. If the wallet lacks one side or its amounts do not fit the range, use prepare_lp_position_deposit_any_ratio, or execute the swap separately and size this deposit from the measured balance after its receipt, never a quoted output. See ekubo://docs/lp-position-workflow.",
     inputSchema: z.toJSONSchema(prepareLpPositionDepositSchema),
+  },
+  {
+    name: "prepare_lp_position_deposit_any_ratio",
+    title: "Prepare a swap and LP deposit from any amounts",
+    description:
+      "Deposit any amounts of a pool's two tokens, including only one, into any tick range of an initialized v3 pool (mint or add_liquidity; retired MEVCapture v2.1 rejected). Works out how much to swap, quotes Ekubo and 0x, and returns one atomic plan: approvals, swap, deposit, refund, cleanup. The deposit is sized on the swap's minimum output; leftovers stay with the sender. Keep native gas out of the amounts. No server default for either slippage: ask, honor both exactly, never widen after a failure. Show the user terms and terms.warnings. Wallets without atomic batches must follow atomicity.without_atomic_batch. Ticks as in prepare_lp_position_deposit.",
+    inputSchema: z.toJSONSchema(prepareAnyRatioDepositSchema),
   },
   {
     name: "prepare_lp_position_earnings_claim",
@@ -2644,6 +2684,26 @@ export function createEkuboServer(
           slippageBps: input.slippage_bps,
         }),
       ),
+  );
+
+  registerCatalogTool(
+    "prepare_lp_position_deposit_any_ratio",
+    prepareAnyRatioDepositSchema,
+    (input) =>
+      prepareAnyRatioDeposit(env, {
+        chainId: canonicalChainId(input.chain_id),
+        sender: input.sender,
+        coreAddress: input.core_address,
+        poolId: input.pool_id,
+        mode: input.mode,
+        tokenId: input.token_id,
+        tickLower: input.tick_lower,
+        tickUpper: input.tick_upper,
+        amount0: input.amount0,
+        amount1: input.amount1,
+        swapSlippageBps: input.swap_slippage_bps,
+        depositSlippageBps: input.deposit_slippage_bps,
+      }),
   );
 
   server.registerTool(
@@ -3795,7 +3855,7 @@ const INSTRUCTION_SECTIONS: readonly InstructionSection[] = [
   },
   {
     protocols: null,
-    text: QUOTE_JURISDICTION_NOTICE_V2 + ` Jurisdiction metadata (policy ekubo-token-jurisdictions-v2, with its policy_digest) covers swaps, limit order quotes, fills and placements, prepare_twamm_order, prepare_auction_create, prepare_lp_position_deposit, prepare_fix_pool_price, prepare_oracle_capacity_expansion, and prepare_transfers when it sends a Robinhood Stock Token or an unclassified ERC-20. Every asset is listed with its classification and provenance, so an empty restricted_jurisdictions list is explicit rather than missing. On a covered chain an asset that is neither a Robinhood Stock Token nor verified outside that class is classification=unknown, labeled coverage=unknown and execution_hold=true with null restriction lists: the metadata is not authoritative for it, so do not proceed with it until it is classified. Robinhood Stock Token restrictions apply to buying and selling alike. This server only informs: it does not know, infer or check the user's jurisdiction and never refuses on it, and the cloud wallet does not check it either. Before preparing or executing anything that touches an asset with a nonempty or unknown restricted_jurisdictions list, the agent must know the user's jurisdiction, ask the user if it is not already known, never infer it from an IP address, the environment or the wallet, and must not proceed for a user in a listed jurisdiction.`,
+    text: QUOTE_JURISDICTION_NOTICE_V2 + ` Jurisdiction metadata (policy ekubo-token-jurisdictions-v2, with its policy_digest) covers swaps, limit order quotes, fills and placements, prepare_twamm_order, prepare_auction_create, both prepare_lp_position_deposit tools, prepare_fix_pool_price, prepare_oracle_capacity_expansion, and prepare_transfers when it sends a Robinhood Stock Token or an unclassified ERC-20. Every asset is listed with its classification and provenance, so an empty restricted_jurisdictions list is explicit rather than missing. On a covered chain an asset that is neither a Robinhood Stock Token nor verified outside that class is classification=unknown, labeled coverage=unknown and execution_hold=true with null restriction lists: the metadata is not authoritative for it, so do not proceed with it until it is classified. Robinhood Stock Token restrictions apply to buying and selling alike. This server only informs: it does not know, infer or check the user's jurisdiction and never refuses on it, and the cloud wallet does not check it either. Before preparing or executing anything that touches an asset with a nonempty or unknown restricted_jurisdictions list, the agent must know the user's jurisdiction, ask the user if it is not already known, never infer it from an IP address, the environment or the wallet, and must not proceed for a user in a listed jurisdiction.`,
   },
   {
     protocols: null,
@@ -4019,7 +4079,19 @@ Once the user selects a v3 pool configuration, range, maximum token amounts, and
 
 When initialization must be its own transaction, call \`prepare_pool_initialization\` with the exact PoolKey and initial tick. It selects Positions from the pool extension and returns one complete \`maybeInitializePool\` execution plan. The function is idempotent for an already initialized pool, but the first successful initializer fixes the pool's initial price, so simulate against pending state and verify the tick immediately before submission. Pool initialization does not correct an existing pool's price; use the phased \`prepare_fix_pool_price\` workflow for that.
 
-If the wallet needs a preliminary swap to acquire one side, use \`get_quotes_with_plans\` and take one option's plan as a separate step. Pass it to the wallet MCP so the wallet simulates it, presents the simulated result, collects authorization or signature, submits it, and returns a successful receipt. Then read the actual resulting balance or balance delta, preserve enough native token for gas, and call the LP preparer with the measured maxima. Do not combine the deposit with an unsettled swap or size it from quoted output alone.
+### Deposit from any amounts
+
+When the user holds only one token, or amounts that do not fit the range, call \`prepare_lp_position_deposit_any_ratio\` for an initialized pool. Give the range in ticks, the amounts of both tokens to use (either may be 0), \`swap_slippage_bps\` and \`deposit_slippage_bps\`. Both are the user's choice and mean different things: the first bounds the swap's output below its quote, the second bounds how far the pool price may be from the expected one when the deposit is made. The second is the main loss risk, because anyone can move a thin pool within it; \`terms.deposit.worst_case_loss_bps\` puts a number on it.
+
+The tool sizes the swap, takes the Ekubo or 0x quote with the highest minimum output, and returns approvals, swap, deposit, native refund and allowance cleanup as one plan that requires an atomic batch. The deposit is sized on \`terms.swap.minimum_received\`, which the swap calldata enforces, not on the quoted output. Anything received above it, and anything the range does not take, stays with the sender (0x keeps output above its own quote): see \`terms.expected_left_with_sender\`. When the swap trades through the target pool, the price it is expected to leave behind is estimated from the pool's indexed liquidity, used to size the deposit, and reported in \`terms.pool_price\`.
+
+Before the wallet handoff, show the user what is swapped, the expected and minimum received, the expected deposit and leftovers, both tolerances, any fees, \`above_swap_price_bps\` and every entry in \`terms.warnings\`. After a revert nothing has happened: prepare again with the same tolerances, and widen one only when the user says so.
+
+If the wallet cannot run an atomic batch, do not send the plan's steps one by one. Follow \`atomicity.without_atomic_batch\`: swap, wait for the receipt, measure what arrived, then call \`prepare_lp_position_deposit\`.
+
+### Swap separately
+
+The rest of this section is for wallets without atomic batches, for pools that are not initialized yet, and for swaps from a token outside the pair. Use \`get_quotes_with_plans\` and take one option's plan as a separate step. Pass it to the wallet MCP so the wallet simulates it, presents the simulated result, collects authorization or signature, submits it, and returns a successful receipt. Then read the actual resulting balance or balance delta, preserve enough native token for gas, and call the LP preparer with the measured maxima. Do not combine this deposit with an unsettled swap or size it from quoted output; only \`prepare_lp_position_deposit_any_ratio\` joins the two, because it checks that the swap calldata enforces the amount the deposit uses.
 
 Do not encode \`mintAndDeposit\`, \`deposit\`, or \`refundNativeToken\` with Cast. Give the returned execution plan unchanged to the user's wallet MCP for exact-plan simulation, wallet-owned authorization, and submission. Do not insert a separate agent confirmation step. The wallet remains authoritative for what may be signed, the connected account, and the chain. This server states no policy requirements of its own and cannot loosen wallet policy.
 

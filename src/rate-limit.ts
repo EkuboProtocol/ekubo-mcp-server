@@ -64,6 +64,11 @@ const METERED_TOOLS = new Set([
   "get_coinbase_offramp_transaction",
 ]);
 
+/** Tools that call the metered providers more than once per tool call. */
+const METERED_CALLS: Record<string, number> = {
+  prepare_lp_position_deposit_any_ratio: 2,
+};
+
 /**
  * What one call of each tool costs against `RATE_LIMITER_TOOLS`, in units.
  *
@@ -111,6 +116,8 @@ const TOOL_COST: Record<string, number> = {
   get_liquidity_opportunities: 4,
 
   get_quotes_with_plans: 10,
+  // Two rounds of Ekubo and 0x quotes, pool reads and a stored plan.
+  prepare_lp_position_deposit_any_ratio: 24,
   get_value_transfer_status: 2,
 
 };
@@ -193,7 +200,7 @@ export function chargeForMcpBody(body: string): McpBodyCharge {
     const name = toolCallName(message);
     if (name === null) continue;
     units += toolCost(name);
-    if (METERED_TOOLS.has(name)) meteredCalls += 1;
+    meteredCalls += METERED_CALLS[name] ?? (METERED_TOOLS.has(name) ? 1 : 0);
   }
   if (units > MAX_UNITS_PER_REQUEST) {
     return { ok: false, reason: "too_expensive" };

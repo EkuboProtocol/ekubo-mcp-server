@@ -116,7 +116,7 @@ interface UnsignedTransaction {
   gas?: bigint;
 }
 
-interface QuoteCandidate {
+export interface QuoteCandidate {
   source: QuoteSource;
   sourceUrl: string;
   raw: unknown;
@@ -160,7 +160,7 @@ interface PreparedCandidate {
   executionPlan: ReturnType<typeof executionPlan> & { extensions: { "ekubo.jurisdiction": ReturnType<typeof quoteJurisdiction> } };
 }
 
-interface CandidateFailure {
+export interface CandidateFailure {
   source: QuoteSource;
   code: string;
   message: string;
@@ -324,7 +324,7 @@ interface LiFiStatusTransaction {
   timestamp?: number;
 }
 
-const ZERO_X_NATIVE_TOKEN = "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE";
+export const ZERO_X_NATIVE_TOKEN = "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE";
 const ZERO_X_DEFAULT_URL = "https://api.0x.org";
 const ACROSS_DEFAULT_URL = "https://api.across.to";
 const ACROSS_PREVIEW_DEPOSITOR = "0x0000000000000000000000000000000000000001";
@@ -533,6 +533,77 @@ export async function getQuotesWithPlans(
     comparison: quoteComparison(intent, result),
     execution: quoteExecutionGuidance(preparation),
   };
+}
+
+/** The best indicative output, for sizing a swap before asking for calldata. */
+export async function indicativeSwap(
+  env: Env,
+  intent: QuoteIntent,
+  fetcher: Fetcher = fetch,
+) {
+  const { candidates } = await collectQuotes(
+    env,
+    { ...intent, source: "all" },
+    fetcher,
+  );
+  return candidates.reduce((best, next) =>
+    next.amountOut > best.amountOut ? next : best,
+  );
+}
+
+export type ExecutableSwap = {
+  candidate: QuoteCandidate;
+  prepared: PreparedCandidate;
+  minimumAmountOut: bigint;
+};
+
+/**
+ * Every same-chain exact-input quote that yields a plan with an enforced
+ * minimum, highest minimum first. `check` can refuse a prepared candidate by
+ * throwing; a refused one is reported like any other source failure.
+ */
+export async function executableSwaps(
+  env: Env,
+  intent: SwapPreparationIntent,
+  check: (swap: ExecutableSwap) => void,
+  fetcher: Fetcher = fetch,
+) {
+  const { candidates, failures } = await collectQuotes(
+    env,
+    { ...intent, source: "all" },
+    fetcher,
+  );
+  const swaps: ExecutableSwap[] = [];
+  for (const candidate of candidates) {
+    try {
+      const prepared = prepareCandidate(intent, candidate);
+      const minimumAmountOut = prepared.minimumAmountOut ?? 0n;
+      if (minimumAmountOut <= 0n) {
+        throw new ServiceError(
+          "invalid_upstream_response",
+          `${candidate.source} did not return a positive minimum output`,
+        );
+      }
+      const swap = { candidate, prepared, minimumAmountOut };
+      check(swap);
+      swaps.push(swap);
+    } catch (error) {
+      failures.push({
+        source: candidate.source,
+        code: failureCode(error),
+        message: error instanceof Error ? error.message : String(error),
+        retry_recommended: true,
+      });
+    }
+  }
+  swaps.sort((a, b) =>
+    a.minimumAmountOut === b.minimumAmountOut
+      ? 0
+      : a.minimumAmountOut > b.minimumAmountOut
+        ? -1
+        : 1,
+  );
+  return { swaps, failures };
 }
 
 function swapPreparationIntent(

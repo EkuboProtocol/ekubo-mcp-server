@@ -236,6 +236,7 @@ describe("Ekubo core and advanced endpoints", () => {
       "get_token",
       "get_positions_by_owner",
       "prepare_lp_position_deposit",
+      "prepare_lp_position_deposit_any_ratio",
       "prepare_lp_position_withdraw",
       "prepare_lp_position_earnings_claim",
       "get_liquidity_opportunities",

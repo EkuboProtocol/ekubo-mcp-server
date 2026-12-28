@@ -46,7 +46,7 @@ import { getOwnedIndexedPosition } from "./positions.js";
 type Fetcher = typeof fetch;
 
 const NATIVE_TOKEN = getAddress("0x0000000000000000000000000000000000000000");
-const V3_CORE_ADDRESS = getAddress(
+export const V3_CORE_ADDRESS = getAddress(
   "0x00000000000014aA86C5d3c41765bb24e11bd701",
 );
 const POOL_KEY_COMPONENTS = [
@@ -374,7 +374,7 @@ export function preparePoolInitialization(input: {
   };
 }
 
-function assertLiquidityExtensionActive(chainId: string, config: Hex) {
+export function assertLiquidityExtensionActive(chainId: string, config: Hex) {
   const { extension } = decodePoolConfig(config);
   if (isStonxLpExtension(chainId, extension)) {
     throw unsupportedStonxLp("pool_key.config");
@@ -383,6 +383,136 @@ function assertLiquidityExtensionActive(chainId: string, config: Hex) {
     throw new ServiceError(
       "retired_extension",
       "pool_key.config uses retired Ethereum MEVCapture v2.1. Choose an ordinary or MEVCapture v1 pool for initialization or deposits; existing positions remain readable, collectible and withdrawable.",
+    );
+  }
+}
+
+type DepositPoolKey = { token0: Address; token1: Address; config: Hex };
+
+/**
+ * The Positions calls that put these maxima into a range, with the approvals
+ * before them and the allowance cleanup after. An omitted tokenId mints.
+ *
+ * One step per Positions call rather than a `multicall` payload. A wallet
+ * cannot police an opaque `bytes[]`, so nesting would reduce the whole
+ * deposit to a single allowlisted target; separate steps are each decoded and
+ * authorized. `refundNativeToken` still returns the unspent remainder because
+ * the batch is atomic and the contract sweeps its own balance either way.
+ */
+export function positionsDepositTransactions(input: {
+  chainId: string;
+  tokenId: bigint | undefined;
+  poolKey: DepositPoolKey;
+  tickLower: number;
+  tickUpper: number;
+  maxAmount0: bigint;
+  maxAmount1: bigint;
+  minLiquidity: bigint;
+  initializeCall?: Hex | null;
+}) {
+  const { chainId, poolKey, maxAmount0, maxAmount1 } = input;
+  const positionsAddress = positionsV3Address(chainId);
+  const shared = [
+    poolKey,
+    input.tickLower,
+    input.tickUpper,
+    maxAmount0,
+    maxAmount1,
+    input.minLiquidity,
+  ] as const;
+  const depositCall =
+    input.tokenId === undefined
+      ? encodeFunctionData({
+          abi: POSITIONS_DEPOSIT_ABI,
+          functionName: "mintAndDeposit",
+          args: shared,
+        })
+      : encodeFunctionData({
+          abi: POSITIONS_DEPOSIT_ABI,
+          functionName: "deposit",
+          args: [input.tokenId, ...shared],
+        });
+  const sides = [
+    { token: poolKey.token0, amount: maxAmount0 },
+    { token: poolKey.token1, amount: maxAmount1 },
+  ].filter(({ amount }) => amount > 0n);
+  const nativeValue =
+    sides.find(({ token }) => token === NATIVE_TOKEN)?.amount ?? 0n;
+  const erc20Sides = sides.filter(({ token }) => token !== NATIVE_TOKEN);
+  const approve = (amount?: bigint) =>
+    erc20Sides.map(
+      (side) =>
+        erc20Approval(
+          chainId,
+          side.token,
+          positionsAddress,
+          amount ?? side.amount,
+        ).transaction,
+    );
+  const call = (data: Hex, value = 0n): PreparedTransaction => ({
+    chain_id: chainId,
+    to: positionsAddress,
+    data,
+    value: value.toString(),
+  });
+  const refundCall = encodeFunctionData({
+    abi: POSITIONS_DEPOSIT_ABI,
+    functionName: "refundNativeToken",
+  });
+  return {
+    approvalTransactions: approve(),
+    transactions: [
+      ...(input.initializeCall == null ? [] : [call(input.initializeCall)]),
+      call(depositCall, nativeValue),
+      ...(nativeValue === 0n ? [] : [call(refundCall)]),
+    ],
+    cleanupTransactions: approve(0n),
+  };
+}
+
+/** The pending ownerOf read an add_liquidity plan is checked against. */
+export function positionOwnerValidation(
+  chainId: string,
+  sender: Address,
+  tokenId: bigint | undefined,
+) {
+  if (tokenId === undefined) return null;
+  return {
+    status: "not_executed",
+    expected_owner: sender,
+    decode_as: "address",
+    read_calls: readCallsBundle({
+      chainId,
+      calls: [
+        functionReadCall({
+          id: `ekubo-lp-owner-${tokenId}`,
+          to: positionsV3Address(chainId),
+          data: encodeFunctionData({
+            abi: OWNER_OF_ABI,
+            functionName: "ownerOf",
+            args: [tokenId],
+          }),
+          abi: OWNER_OF_ABI,
+          functionName: "ownerOf",
+        }),
+      ],
+    }),
+  };
+}
+
+export function assertTickSpacing(
+  decodedConfig: ReturnType<typeof decodePoolConfig>,
+  tickLower: number,
+  tickUpper: number,
+) {
+  if (
+    decodedConfig.pool_type === "concentrated" &&
+    (tickLower % decodedConfig.tick_spacing !== 0 ||
+      tickUpper % decodedConfig.tick_spacing !== 0)
+  ) {
+    throw new ServiceError(
+      "invalid_bounds",
+      `Concentrated position bounds must be multiples of tick spacing ${decodedConfig.tick_spacing}`,
     );
   }
 }
@@ -538,16 +668,7 @@ export async function prepareLpPositionDeposit(
     );
   }
   const decodedConfig = decodePoolConfig(pool.pool_key.config);
-  if (
-    decodedConfig.pool_type === "concentrated" &&
-    (input.tickLower % decodedConfig.tick_spacing !== 0 ||
-      input.tickUpper % decodedConfig.tick_spacing !== 0)
-  ) {
-    throw new ServiceError(
-      "invalid_bounds",
-      `Concentrated position bounds must be multiples of tick spacing ${decodedConfig.tick_spacing}`,
-    );
-  }
+  assertTickSpacing(decodedConfig, input.tickLower, input.tickUpper);
 
   const sqrtPrice = isInitialized
     ? unsigned(sqrtRatioValue as string, "sqrt_ratio")
@@ -602,39 +723,6 @@ export async function prepareLpPositionDeposit(
 
   const positionsAddress = positionsV3Address(input.chainId);
   const poolKey = pool.pool_key;
-  const depositCall =
-    input.mode === "mint_new"
-      ? encodeFunctionData({
-          abi: POSITIONS_DEPOSIT_ABI,
-          functionName: "mintAndDeposit",
-          args: [
-            poolKey,
-            input.tickLower,
-            input.tickUpper,
-            maxAmount0,
-            maxAmount1,
-            minLiquidity,
-          ],
-        })
-      : encodeFunctionData({
-          abi: POSITIONS_DEPOSIT_ABI,
-          functionName: "deposit",
-          args: [
-            tokenId as bigint,
-            poolKey,
-            input.tickLower,
-            input.tickUpper,
-            maxAmount0,
-            maxAmount1,
-            minLiquidity,
-          ],
-        });
-  const nativeValue =
-    poolKey.token0 === NATIVE_TOKEN
-      ? maxAmount0
-      : poolKey.token1 === NATIVE_TOKEN
-        ? maxAmount1
-        : 0n;
   const initializeCall = isInitialized
     ? null
     : encodeFunctionData({
@@ -642,62 +730,18 @@ export async function prepareLpPositionDeposit(
         functionName: "maybeInitializePool",
         args: [poolKey, input.initialTick as number],
       });
-  const calls = [
-    ...(initializeCall === null ? [] : [initializeCall]),
-    depositCall,
-    ...(nativeValue === 0n
-      ? []
-      : [
-          encodeFunctionData({
-            abi: POSITIONS_DEPOSIT_ABI,
-            functionName: "refundNativeToken",
-          }),
-        ]),
-  ];
-  // One step per Positions call rather than a `multicall` payload. A wallet
-  // cannot police an opaque `bytes[]`, so nesting would reduce the whole
-  // deposit to a single allowlisted target; separate steps are each decoded and
-  // authorized. `refundNativeToken` still returns the unspent remainder because
-  // the batch is atomic and the contract sweeps its own balance either way.
-  const depositIndex = initializeCall === null ? 0 : 1;
-  const approvals = [
-    ...(poolKey.token0 === NATIVE_TOKEN
-      ? []
-      : [
-          erc20Approval(
-            input.chainId,
-            poolKey.token0,
-            positionsAddress,
-            maxAmount0,
-          ),
-        ]),
-    ...(poolKey.token1 === NATIVE_TOKEN
-      ? []
-      : [
-          erc20Approval(
-            input.chainId,
-            poolKey.token1,
-            positionsAddress,
-            maxAmount1,
-          ),
-        ]),
-  ].filter((approval) => approval.amount > 0n);
-  const approvalTransactions = approvals.map(
-    (approval) => approval.transaction,
-  );
-  const cleanupTransactions = approvals.map(
-    (approval) =>
-      erc20Approval(input.chainId, approval.token, positionsAddress, 0n)
-        .transaction,
-  );
-  const transactions: PreparedTransaction[] = calls.map((data, index) => ({
-    chain_id: input.chainId,
-    to: positionsAddress,
-    data,
-    value: index === depositIndex ? nativeValue.toString() : "0",
-  }));
-  const transaction: PreparedTransaction | null =
-    transactions.length === 1 ? transactions[0] : null;
+  const { approvalTransactions, transactions, cleanupTransactions } =
+    positionsDepositTransactions({
+      chainId: input.chainId,
+      tokenId,
+      poolKey,
+      tickLower: input.tickLower,
+      tickUpper: input.tickUpper,
+      maxAmount0,
+      maxAmount1,
+      minLiquidity,
+      initializeCall,
+    });
   const tokens = await getTokens(
     env,
     {
@@ -708,34 +752,11 @@ export async function prepareLpPositionDeposit(
     },
     fetcher,
   );
-  const ownerReadData =
-    tokenId === undefined
-      ? null
-      : encodeFunctionData({
-          abi: OWNER_OF_ABI,
-          functionName: "ownerOf",
-          args: [tokenId],
-        });
-  const ownerValidation =
-    tokenId === undefined
-      ? null
-      : {
-          status: "not_executed",
-          expected_owner: sender,
-          decode_as: "address",
-          read_calls: readCallsBundle({
-            chainId: input.chainId,
-            calls: [
-              functionReadCall({
-                id: `ekubo-lp-owner-${tokenId}`,
-                to: positionsAddress,
-                data: ownerReadData!,
-                abi: OWNER_OF_ABI,
-                functionName: "ownerOf",
-              }),
-            ],
-          }),
-        };
+  const ownerValidation = positionOwnerValidation(
+    input.chainId,
+    sender,
+    tokenId,
+  );
   const identity = {
     action: input.mode,
     chain_id: input.chainId,
@@ -1314,7 +1335,7 @@ function erc20Approval(
   };
 }
 
-function normalizeAddress(value: string): Address {
+export function normalizeAddress(value: string): Address {
   try {
     return getAddress(numberToHex(BigInt(value), { size: 20 }));
   } catch {
@@ -1325,7 +1346,7 @@ function normalizeAddress(value: string): Address {
   }
 }
 
-function integerSqrt(value: bigint) {
+export function integerSqrt(value: bigint) {
   if (value < 0n) throw new Error("square root input must be nonnegative");
   if (value < 2n) return value;
   let left = 1n;
@@ -1338,7 +1359,7 @@ function integerSqrt(value: bigint) {
   return left;
 }
 
-function unsigned(value: string | number, label: string) {
+export function unsigned(value: string | number, label: string) {
   if (
     (typeof value === "string" &&
       !/^(?:(?:0|[1-9][0-9]*)|0x[0-9a-fA-F]+)$/.test(value)) ||
@@ -1352,7 +1373,7 @@ function unsigned(value: string | number, label: string) {
   return BigInt(value);
 }
 
-function uint128(value: string, label: string) {
+export function uint128(value: string, label: string) {
   const parsed = unsigned(value, label);
   if (parsed > MAX_U128) {
     throw new ServiceError("invalid_input", `${label} exceeds uint128`);
@@ -1360,7 +1381,7 @@ function uint128(value: string, label: string) {
   return parsed;
 }
 
-function validateBounds(lower: number, upper: number) {
+export function validateBounds(lower: number, upper: number) {
   if (
     !Number.isInteger(lower) ||
     !Number.isInteger(upper) ||
