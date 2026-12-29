@@ -274,6 +274,8 @@ interface World {
   ekuboPartial?: unknown;
   /** Added to the only node of Ekubo's route. */
   ekuboNode?: Json;
+  /** Replaces parts of the only split of Ekubo's route. */
+  ekuboSplit?: Json;
   tokens?: () => Response;
 }
 
@@ -285,7 +287,7 @@ function mockWorld(world: World = {}) {
   let quotes = 0;
   const route = () => typeof world.route === "function" ? world.route(++quotes) : world.route ?? "target";
   const handlers: Record<string, (url: URL) => Response> = {
-    "quoter.test": (url) => answer(world.ekubo ?? 999_000, (rate) => ekuboQuote(url, rate, route(), pool, world.ekuboFills, world.ekuboPartial, world.ekuboNode)),
+    "quoter.test": (url) => answer(world.ekubo ?? 999_000, (rate) => ekuboQuote(url, rate, route(), pool, world.ekuboFills, world.ekuboPartial, world.ekuboNode, world.ekuboSplit)),
     "api.0x.org": (url) => answer(world.zeroX ?? 998_000, (rate) => zeroXQuote(url, rate, world)),
     "api.test": (url) => {
       if (url.pathname.startsWith("/tokens/batch")) return world.tokens?.() ?? Response.json([]);
@@ -314,7 +316,7 @@ function answer(source: number | (() => Response), quote: (rate: number) => Resp
   return typeof source === "function" ? source() : quote(source);
 }
 
-function ekuboQuote(url: URL, rate: number, route: string, pool: ReturnType<typeof keyFor>, fills = 1, partial: unknown = fills < 1, extra: Json = {}) {
+function ekuboQuote(url: URL, rate: number, route: string, pool: ReturnType<typeof keyFor>, fills = 1, partial: unknown = fills < 1, extra: Json = {}, split: Json = {}) {
   const [, , asked, tokenIn, tokenOut] = url.pathname.split("/") as [string, string, string, string, string];
   const amount = ((BigInt(asked!) * BigInt(fills * 100)) / 100n).toString();
   const out = ((BigInt(amount) * BigInt(rate)) / 1_000_000n).toString();
@@ -329,6 +331,7 @@ function ekuboQuote(url: URL, rate: number, route: string, pool: ReturnType<type
         token_in: tokenIn, token_out: tokenOut, amount_in: amount, amount_out: out,
         components: [{ kind: "core_fee", token: tokenIn, amount: (BigInt(amount) / 1_000n).toString() }, { kind: "core_fee", token: tokenOut, amount: "0" }],
       }] }),
+      ...split,
     }],
   });
 }
@@ -690,6 +693,56 @@ describe("any-ratio deposit through MCP", () => {
       expect((await success(args)).value.terms.swap).toMatchObject({ source: "0x", unavailable_sources: [{ source: "ekubo", code: "invalid_upstream_response" }] });
       spy.mockRestore();
     }
+  });
+
+  it("does without quote details that cannot be read", async () => {
+    // Accounting says how far the swap moves the pool, fees and fills are only reported.
+    for (const accounting of [[null], [{ token_in: NATIVE, amount_in: "x" }], [{ token_in: NATIVE, amount_in: "1", components: [null] }], "none"]) {
+      const { spy } = mockWorld({ ekuboSplit: { hop_accounting: accounting } });
+      const { terms } = (await success(args)).value;
+      expect(terms.swap).toMatchObject({ source: "ekubo", fees_included_in_amounts: null });
+      expect(terms.warnings.join(" ")).toContain("trades through the target pool, and how far that moves its price is not known");
+      spy.mockRestore();
+    }
+    for (const [extra, reason] of [
+      [{ route: { fills: [null] } }, "may trade through the target pool"],
+      [{ fees: { zeroExFee: { token: USDC, amount: "x" } } }, "list of fees could not be read"],
+      [{ fees: { zeroExFee: { token: "x", amount: "1" } } }, "list of fees could not be read"],
+    ] as const) {
+      const { spy } = mockWorld({ ekubo: NO_ROUTE, zeroXExtra: extra });
+      const { terms } = (await success(args)).value;
+      expect(terms.swap.source).toBe("0x");
+      expect(JSON.stringify([terms.notes, terms.warnings])).toContain(reason);
+      spy.mockRestore();
+    }
+  });
+
+  it("takes only an explicit answer for a lack of liquidity", async () => {
+    for (const [body, code, isRetryable] of [
+      [{ liquidityAvailable: false }, "insufficient_liquidity", false],
+      [{}, "invalid_upstream_response", true],
+      [{ liquidityAvailable: "false" }, "invalid_upstream_response", true],
+    ] as const) {
+      const { spy } = mockWorld({ ekubo: NO_ROUTE, zeroX: () => Response.json(body) });
+      const { error } = content(await failure(args));
+      expect(error.details).toContainEqual(expect.objectContaining({ source: "0x", code, retry_recommended: isRetryable }));
+      expect(error.message.includes("retry the same call")).toBe(isRetryable);
+      const quotes = await rpc("tools/call", { name: "get_quotes_with_plans", arguments: { chain_id: "8453", token_in: NATIVE, token_out: USDC, quote_type: "exact_input", amount: "1000" } });
+      expect(content(quotes).error.details).toContainEqual(expect.objectContaining({ source: "0x", code, retry_recommended: isRetryable }));
+      spy.mockRestore();
+    }
+  });
+
+  it("refuses an indexed price of zero and an oversized pool ID in the existing tool too", async () => {
+    const { chain_id, sender, core_address, mode, pool_id, tick_lower, tick_upper } = args;
+    const exact = async (extra: Json) => content(await rpc("tools/call", { name: "prepare_lp_position_deposit", arguments: {
+      chain_id, sender, core_address, mode, pool_id, tick_lower, tick_upper, max_amount0: "1000", max_amount1: "1000", slippage_bps: 100, ...extra,
+    } })).error;
+    mockWorld({ state: { ...STATE, sqrt_ratio: "0" } });
+    expect(await exact({})).toMatchObject({ code: "invalid_upstream_response" });
+    const oversized = (1n << 256n).toString();
+    expect(await exact({ pool_id: oversized })).toMatchObject({ code: "invalid_input", message: "pool_id exceeds uint256" });
+    expect(content(await failure({ ...args, pool_id: oversized })).error).toMatchObject({ code: "invalid_input", message: "pool_id exceeds uint256" });
   });
 
   it("refuses a native 0x sale that could also pull a token", async () => {

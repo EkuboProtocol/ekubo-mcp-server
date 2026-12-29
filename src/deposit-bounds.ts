@@ -13,6 +13,7 @@ import {
   clamp,
   integerSqrt,
   liquidityFor,
+  liquidityOfToken0,
   type PairAmounts,
   poolPrice,
   priceDifferenceBps,
@@ -216,6 +217,25 @@ function strictFloor(
   return floors.reduce((a, b) => (a > b ? a : b)) + 1n;
 }
 
+/**
+ * The lowest price in the range at which token0's maximum gives the liquidity.
+ * Searched, as the contract's rounding on the way has no simple inverse and
+ * matters where prices are a few units.
+ */
+function lowestFunding(
+  { amount0 }: PairAmounts,
+  { sqrtPriceLower: lower, sqrtPriceUpper: upper }: RangePrices,
+  liquidity: bigint,
+): bigint {
+  let [low, high] = [lower, upper];
+  while (low < high) {
+    const middle = (low + high) / 2n;
+    if (liquidityOfToken0(amount0, middle, upper) >= liquidity) high = middle;
+    else low = middle + 1n;
+  }
+  return low;
+}
+
 /** The prices the liquidity floor and the price check both accept. */
 function acceptedPrices(
   maximum: PairAmounts,
@@ -225,9 +245,7 @@ function acceptedPrices(
 ): { low: bigint | null; high: bigint | null } {
   const { sqrtPriceLower: lower, sqrtPriceUpper: upper } = range;
   // The prices at which one side's maximum just covers the liquidity floor.
-  const lowest =
-    (upper * minimumLiquidity * Q128) /
-    (minimumLiquidity * Q128 + maximum.amount0 * upper);
+  const lowest = lowestFunding(maximum, range, minimumLiquidity);
   const highest = lower + (maximum.amount1 * Q128) / minimumLiquidity;
   const low = lowest <= lower ? null : lowest;
   const high = highest >= upper ? null : highest;

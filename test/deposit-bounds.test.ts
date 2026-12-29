@@ -157,6 +157,13 @@ describe("deposit bounds", () => {
     }
   });
 
+  it("reports the lowest accepted price exactly where prices are a few units", () => {
+    const range = { sqrtPrice: at(-86_160_000), sqrtPriceLower: at(-86_171_000), sqrtPriceUpper: at(-86_155_000) };
+    const bounds = depositBounds({ maximum: { amount0: 10n ** 30n, amount1: 1n }, range, toleranceBps: 100, checksPrice: false })!;
+    expect(goesThrough(bounds, range, range.sqrtPriceLower)).toBe(false);
+    expect(bounds.acceptedMoveBps.down).not.toBeNull();
+  });
+
   it("works at the ends of the price range", () => {
     for (const checksPrice of [true, false]) {
       for (const tick of [88_722_000, 88_722_835]) {

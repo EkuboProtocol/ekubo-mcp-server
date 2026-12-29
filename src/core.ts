@@ -181,7 +181,7 @@ export interface CandidateFailure {
 }
 
 interface ZeroXQuote {
-  liquidityAvailable: boolean;
+  liquidityAvailable?: unknown;
   buyAmount?: string;
   sellAmount?: string | null;
   estimatedNetSellAmount?: string | null;
@@ -1216,12 +1216,19 @@ async function quoteZeroX(
   });
   // Before anything else about the quote: the tax is the token's.
   if (intent.fundsDeposit) assertNoTransferTax(quote);
-  if (!quote.liquidityAvailable) {
-    throw new ServiceError(
-      "insufficient_liquidity",
-      "0x reported no liquidity for this pair",
-      quote,
-    );
+  if (quote.liquidityAvailable !== true) {
+    // Only an explicit "no" is an answer; anything else is worth another try.
+    throw quote.liquidityAvailable === false
+      ? new ServiceError(
+          "insufficient_liquidity",
+          "0x reported no liquidity for this pair",
+          quote,
+        )
+      : new ServiceError(
+          "invalid_upstream_response",
+          "0x did not say whether it has liquidity for this pair",
+          quote,
+        );
   }
   const exactOutput = intent.quoteType === "exact_output";
   const amountInRaw = exactOutput

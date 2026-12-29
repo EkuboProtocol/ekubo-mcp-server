@@ -59,11 +59,10 @@ import {
   positionOwnerValidation,
   positionsDepositSteps,
   uint128,
-  uint256,
   V3_CORE_ADDRESS,
   validateBounds,
 } from "./liquidity.js";
-import { decodePoolConfig, getPool, getPoolLiquidity } from "./pools.js";
+import { decodePoolConfig, getPool, getPoolLiquidity, uint256 } from "./pools.js";
 import { quoteJurisdiction } from "./token-restrictions.js";
 import { type EvmQuoterQuote, quoterNodeToHop } from "./yul-router.js";
 import { isSettler } from "./zero-x-settler.js";
@@ -634,12 +633,12 @@ async function poolTicks(
 
 /** 0x names the venues it fills from, not the pools. */
 function zeroXPoolUse(raw: unknown): PoolEffect["usesPool"] {
-  const fills = (raw as { route?: { fills?: { source?: unknown }[] } })?.route
+  const fills = (raw as { route?: { fills?: ({ source?: unknown } | null)[] } })?.route
     ?.fills;
   if (!Array.isArray(fills)) return "unknown";
-  return fills.some(({ source }) => /ekubo/i.test(String(source)))
-    ? "possible"
-    : "no";
+  const venues = fills.map((fill) => fill?.source);
+  if (venues.some((venue) => /ekubo/i.test(String(venue)))) return "possible";
+  return venues.every((venue) => typeof venue === "string") ? "no" : "unknown";
 }
 
 interface HopAccounting {
@@ -910,6 +909,11 @@ function swapNotes(swap: FirmSwap | null): string[] {
   return [
     "Front-running the swap can cost up to swap.slippage_bps of its output, on top of the deposit's worst_case_loss_bps.",
     "The deposit is sized on swap.minimum_received; anything received above it, up to swap.expected_received, stays with the sender.",
+    ...(swapFees(swap.candidate) === null
+      ? [
+          "The provider's list of fees could not be read. The amounts are already net of any fees.",
+        ]
+      : []),
     ...(swap.candidate.source === "0x"
       ? [
           `amount_sold is the most 0x can take. If it takes less, the rest stays with the sender.${
@@ -926,6 +930,7 @@ function swapNotes(swap: FirmSwap | null): string[] {
 function swapTerms(input: Validated, pool: TargetPool, swap: FirmSwap) {
   const { candidate, prepared } = swap;
   const { tokenIn, tokenOut } = swapIntent(input, pool, swap.plan);
+  const fees = swapFees(candidate);
   return {
     source: candidate.source,
     sell_token: tokenIn,
@@ -935,15 +940,26 @@ function swapTerms(input: Validated, pool: TargetPool, swap: FirmSwap) {
     minimum_received: swap.minimumAmountOut.toString(),
     slippage_bps: input.swapSlippageBps,
     price_impact: prepared.priceImpact,
-    fees_included_in_amounts: swapFees(candidate),
+    fees_included_in_amounts: fees?.length === 0 ? null : fees,
     estimated_gas: prepared.estimatedRouteGas,
     quote_expiry_timestamp: prepared.quoteExpiryTimestamp,
     unavailable_sources: reportedFailures(swap.failures),
   };
 }
 
-/** Fees the provider itemizes, by kind and token. Null when it states none. */
+/**
+ * Fees the provider itemizes, by kind and token. Null when its list cannot be
+ * read: the amounts are net of them, so that is no reason to refuse the swap.
+ */
 function swapFees(candidate: QuoteCandidate) {
+  try {
+    return itemizedFees(candidate);
+  } catch {
+    return null;
+  }
+}
+
+function itemizedFees(candidate: QuoteCandidate) {
   const listed =
     candidate.source === "ekubo"
       ? (candidate.raw as EvmQuoterQuote).splits.flatMap((split) =>
@@ -960,10 +976,9 @@ function swapFees(candidate: QuoteCandidate) {
     const total = totals.get(key) ?? { kind, token: getAddress(token), amount: 0n };
     totals.set(key, { ...total, amount: total.amount + BigInt(amount) });
   }
-  const fees = [...totals.values()]
+  return [...totals.values()]
     .filter(({ amount }) => amount > 0n)
     .map((fee) => ({ ...fee, amount: fee.amount.toString() }));
-  return fees.length === 0 ? null : fees;
 }
 
 function itemizedFee(kind: string, fee: unknown) {

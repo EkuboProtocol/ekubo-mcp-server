@@ -53,6 +53,13 @@ export function poolPrice(sqrtPrice: bigint): PriceFraction {
   return { numerator: sqrtPrice * sqrtPrice, denominator: Q256 };
 }
 
+/** The contract's `maxLiquidityForToken0`, with its rounding. */
+export const liquidityOfToken0 = (
+  amount0: bigint,
+  lower: bigint,
+  upper: bigint,
+) => (amount0 * ((lower * upper) / Q128)) / (upper - lower);
+
 /**
  * The liquidity `Positions` computes for these maxima, to the last unit. A
  * deposit's floor can equal it, so one unit more reverts at an unchanged price.
@@ -61,8 +68,7 @@ export function poolPrice(sqrtPrice: bigint): PriceFraction {
  */
 export function liquidityFor(amounts: PairAmounts, range: RangePrices): bigint {
   const { sqrtPrice, sqrtPriceLower: lower, sqrtPriceUpper: upper } = range;
-  const for0 = (from: bigint) =>
-    (amounts.amount0 * ((from * upper) / Q128)) / (upper - from);
+  const for0 = (from: bigint) => liquidityOfToken0(amounts.amount0, from, upper);
   const for1 = (to: bigint) => (amounts.amount1 * Q128) / (to - lower);
   if (sqrtPrice <= lower) return for0(lower);
   if (sqrtPrice >= upper) return for1(upper);

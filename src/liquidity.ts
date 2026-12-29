@@ -15,7 +15,6 @@ import {
   keccak256,
   numberToHex,
   stringToHex,
-  maxUint256,
 } from "viem";
 import {
   errorResultDecodePlan,
@@ -42,7 +41,7 @@ import {
   type SimulationFailurePolicy,
   transactionIdentity,
 } from "./execution-plan.js";
-import { decodePoolConfig, derivePoolId, getPool } from "./pools.js";
+import { decodePoolConfig, derivePoolId, getPool, uint256 } from "./pools.js";
 import {
   buildPositionStateReadPlan,
   isStonxLpExtension,
@@ -780,6 +779,12 @@ export async function prepareLpPositionDeposit(
   const sqrtPrice = isInitialized
     ? unsigned(sqrtRatioValue as string, "sqrt_ratio")
     : toSqrtRatio(input.initialTick as number, "evm");
+  if (sqrtPrice === 0n) {
+    throw new ServiceError(
+      "invalid_upstream_response",
+      "Indexed pool state has a zero sqrt_ratio",
+    );
+  }
   const range = {
     sqrtPrice,
     sqrtPriceLower: toSqrtRatio(input.tickLower, "evm"),
@@ -1398,14 +1403,6 @@ export function unsigned(value: string | number, label: string) {
     );
   }
   return BigInt(value);
-}
-
-export function uint256(value: string, label: string) {
-  const parsed = unsigned(value, label);
-  if (parsed > maxUint256) {
-    throw new ServiceError("invalid_input", `${label} exceeds uint256`);
-  }
-  return parsed;
 }
 
 export function uint128(value: string, label: string) {
