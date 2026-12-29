@@ -239,6 +239,24 @@ describe("any-ratio maths", () => {
     expect(move(1_100_000n, 0)).toBeCloseTo(move(1_100_000n, 1), 1);
   });
 
+  // Core's results, from the reviewer's test of v3.4.0: 4,003 and then 10,000.
+  it("starts each split's search from the tick the split before it ended at", () => {
+    const L = 1_000_000_000_000n;
+    const D = 1_000_000n;
+    const flips = [1_000, 2_000, ...Array.from({ length: 58 }, (_, i) => 4_300 + 10 * i)];
+    const pool = {
+      sqrtPrice: at(0), tick: 0, liquidity: L, fee: (1n << 64n) / 10_000n, tickSpacing: 10,
+      ticks: [{ tick: -10_000, delta: L }, ...flips.map((tick, i) => ({ tick, delta: i % 2 ? -D : D })), { tick: 8_000, delta: -L }, { tick: 10_000, delta: L }, { tick: 20_000, delta: -L }],
+    };
+    const splits = [1, 0].map((skipAhead) => ({ isToken1: true, amount: 2_004_205_118n, skipAhead }));
+    const first = sqrtPriceAfterInputs(pool, splits.slice(0, 1))!;
+    expect(first).toBeGreaterThanOrEqual(at(4_003));
+    expect(first).toBeLessThan(at(4_004));
+    const both = sqrtPriceAfterInputs(pool, splits)!;
+    expect(both).toBeGreaterThanOrEqual(at(10_000));
+    expect(both).toBeLessThan(at(10_001));
+  });
+
   it("settles on a size that fits the price the swap itself leaves", () => {
     const prices = range(0, -100_000, 100_000);
     const amounts = { amount0: E18, amount1: 0n };

@@ -308,6 +308,17 @@ function priceAfterInput(
     : compact(dividedUp(scaled, scaled / sqrtPrice + amount), true);
 }
 
+/** Core's `sqrtRatioToTick`: the last tick whose price is not above this one. */
+function tickAt(price: bigint): number {
+  // The double is good to far less than a tick, so this is at most one off.
+  let tick = Math.floor(
+    (2 * Math.log(Number(price) / Number(Q128))) / Math.log1p(1e-6),
+  );
+  if (toSqrtRatio(tick, "evm") > price) tick -= 1;
+  else if (tick < EVM_MAX_TICK && toSqrtRatio(tick + 1, "evm") <= price) tick += 1;
+  return tick;
+}
+
 /**
  * Swaps up to the limit. What is left of the amount, or null when the price
  * stops short of the limit.
@@ -323,6 +334,9 @@ function swapUpTo(
   const reached = priceAfterInput(pool, isToken1, taken);
   if (reached === limit) return 0n;
   if (reached !== null && reached < limit === isToken1) {
+    // Core keeps the tick of a price that did not move. The next input's search
+    // of the bitmap starts from it.
+    if (reached !== pool.sqrtPrice) pool.tick = tickAt(reached);
     pool.sqrtPrice = reached;
     return null;
   }

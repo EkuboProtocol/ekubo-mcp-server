@@ -77,7 +77,9 @@ deposit there, and centers the deposit bound on it. The move is reported and
 warned about from 1%, with what the deposit loses if trading brings the price
 back. That loss and the swap's own price impact happen without any attacker, so
 `worst_case_loss_bps` leaves them out. The bound is not widened for it: if the estimate is wrong by
-more than the bound, the plan reverts.
+more than the bound, the plan reverts. The pool's price can be up to 180 seconds
+old and its liquidity by tick up to 30 minutes, which the result states under
+`pool`.
 
 0x names the venues it fills from but not the pools or how far it moves them. On
 a fork, a 1 ETH swap for EKUBO through 0x moved the target pool past a 1%

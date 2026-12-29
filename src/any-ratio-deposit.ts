@@ -867,6 +867,8 @@ function anyRatioResult(prepared: Prepared) {
       pool_key: pool.poolKey,
       decoded_config: pool.decodedConfig,
       indexed_state_cache_max_age_seconds: 180,
+      // Behind the expected price move only.
+      indexed_liquidity_by_tick_cache_max_age_seconds: 1_800,
     },
     tokens: prepared.tokens,
     positions_manager: {
