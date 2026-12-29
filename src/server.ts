@@ -1670,7 +1670,7 @@ export const publicToolCatalog = [
     name: "prepare_lp_position_deposit_any_ratio",
     title: "Prepare a swap and LP deposit from any amounts",
     description:
-      "Deposit any amounts of a pool's two tokens, including only one, into any range an initialized v3 pool allows (mint or add_liquidity; retired MEVCapture v2.1 rejected). Works out how much to swap, quotes Ekubo and 0x, and returns one atomic plan: approvals, swap, price checks, deposit, refund, cleanup. The deposit is sized on the swap's minimum output; leftovers stay with the sender. Keep native gas out of the amounts. No server default for either slippage: ask, honor both exactly, never widen after a failure. Show the user terms and terms.warnings. Wallets without atomic batches must follow atomicity.without_atomic_batch. Ticks as in prepare_lp_position_deposit.",
+      "Deposit any amounts of a pool's two tokens, including only one, into any range an initialized v3 pool allows (mint or add_liquidity; retired MEVCapture v2.1 rejected). Works out how much to swap, quotes Ekubo and 0x, and returns one atomic plan: approvals, swap, price checks, deposit, refund, cleanup. The deposit is sized on the swap's minimum output; leftovers stay with the sender. Keep native gas out of the amounts; no fee-on-transfer tokens. No server default for either slippage: ask, honor both exactly, never widen after a failure. Show the user terms and terms.warnings. Wallets without atomic batches must follow atomicity.without_atomic_batch. Ticks as in prepare_lp_position_deposit.",
     inputSchema: z.toJSONSchema(prepareAnyRatioDepositSchema),
   },
   {

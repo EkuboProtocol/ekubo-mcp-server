@@ -32,7 +32,10 @@ function settlerAddress(chainId: bigint, nonce: bigint): Address {
  * its calldata; any other contract could ignore it.
  *
  * Settlers are replaced every few weeks, so their addresses are derived rather
- * than listed, which also needs no RPC call.
+ * than listed, which also needs no RPC call. This does not tell a current Settler
+ * from a replaced one: only the registry's `ownerOf(2)` and `prev(2)` can, and
+ * this server reads no chain state. Which one to use is left to 0x's API. An
+ * address not deployed yet has no code, and AllowanceHolder reverts on it.
  */
 export function isSettler(chainId: string, address: Address): boolean {
   for (let nonce = 1n; nonce <= MAX_DEPLOYMENTS; nonce++) {

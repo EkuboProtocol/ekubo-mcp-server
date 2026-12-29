@@ -53,7 +53,7 @@ Both are required, have no server default and are never widened.
 
 | Argument | Bounds | Enforced by |
 | --- | --- | --- |
-| `swap_slippage_bps` | Swap output below its quote, rounded to a base unit (never down when a unit is worth over 0.1 bps) | The router's minimum output |
+| `swap_slippage_bps` | Swap output below its quote, to the base unit for Ekubo. 0x rounds its minimum down by less than one unit, which is refused below 100,000 units of output | The router's minimum output |
 | `deposit_slippage_bps` | Pool price away from the expected price when the deposit runs, up or down | On-chain price checks, see [LP deposit bounds](lp-deposit-bounds.md) |
 
 The interface starts both kinds of deposit at 1%, also in full-range pools. Take the
@@ -93,8 +93,11 @@ names the sender as recipient, and carries the bought token and stated minimum.
 The contract behind AllowanceHolder must be a Settler, since only a Settler is known
 to enforce that minimum. Settlers are replaced every few weeks, so their addresses are
 derived from 0x's deployer (`src/zero-x-settler.ts`), which no one else can deploy
-from. The actions inside are not checked; the Settler reverts if they miss the minimum. A quote that sells less than was asked, from either
-provider, is refused as well. A refused quote is reported in
+from. That does not show that 0x still uses it: only its registry's `ownerOf(2)` and
+`prev(2)` do, and the server reads no chain state, so 0x's API is trusted to name a
+current one. The actions inside are not checked; the Settler reverts if they miss the minimum. Also refused: a quote that sells less than was asked or
+may fill in part, an Ekubo quote on a chain without the router, and a token that 0x
+reports a transfer tax for. A refused quote is reported in
 `unavailable_sources` and the other provider is used.
 
 ## Not supported

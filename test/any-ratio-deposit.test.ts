@@ -252,12 +252,13 @@ interface World {
   ekubo?: number | (() => Response);
   zeroX?: number | (() => Response);
   /** Whether Ekubo's route uses the target pool, and says how much it puts in. */
-  route?: "target" | "target-unaccounted" | "elsewhere";
+  route?: "target" | "target-unaccounted" | "elsewhere" | ((quotes: number) => "target" | "elsewhere");
   /** Changes what the 0x transaction encodes. */
   tamper?: (terms: Json) => Json;
   zeroXExtra?: Json;
   /** The share of what is asked for that Ekubo's route can sell. */
   ekuboFills?: number;
+  ekuboPartial?: boolean;
   tokens?: () => Response;
 }
 
@@ -266,8 +267,10 @@ const STATE = { sqrt_ratio: at(0).toString(), tick: 0, liquidity: (1_000n * E18)
 function mockWorld(world: World = {}) {
   const pool = world.pool ?? TARGET;
   const requested: URL[] = [];
+  let quotes = 0;
+  const route = () => typeof world.route === "function" ? world.route(++quotes) : world.route ?? "target";
   const handlers: Record<string, (url: URL) => Response> = {
-    "quoter.test": (url) => answer(world.ekubo ?? 999_000, (rate) => ekuboQuote(url, rate, world.route ?? "target", pool, world.ekuboFills)),
+    "quoter.test": (url) => answer(world.ekubo ?? 999_000, (rate) => ekuboQuote(url, rate, route(), pool, world.ekuboFills, world.ekuboPartial)),
     "api.0x.org": (url) => answer(world.zeroX ?? 998_000, (rate) => zeroXQuote(url, rate, world)),
     "api.test": (url) => {
       if (url.pathname.startsWith("/tokens/batch")) return world.tokens?.() ?? Response.json([]);
@@ -296,7 +299,7 @@ function answer(source: number | (() => Response), quote: (rate: number) => Resp
   return typeof source === "function" ? source() : quote(source);
 }
 
-function ekuboQuote(url: URL, rate: number, route: string, pool: ReturnType<typeof keyFor>, fills = 1) {
+function ekuboQuote(url: URL, rate: number, route: string, pool: ReturnType<typeof keyFor>, fills = 1, partial = fills < 1) {
   const [, , asked, tokenIn, tokenOut] = url.pathname.split("/") as [string, string, string, string, string];
   const amount = ((BigInt(asked!) * BigInt(fills * 100)) / 100n).toString();
   const out = ((BigInt(amount) * BigInt(rate)) / 1_000_000n).toString();
@@ -306,7 +309,7 @@ function ekuboQuote(url: URL, rate: number, route: string, pool: ReturnType<type
     block_number: 1, block_hash: "0x01", total_calculated: out, estimated_gas_cost: 25_000, price_impact: 0.001,
     splits: [{
       amount_specified: amount, amount_calculated: out,
-      route: [{ swap: { type: "core", pool_key: key, sqrt_ratio_limit: "0x0", skip_ahead: 0, ...(fills < 1 ? { allow_partial: true } : {}) } }],
+      route: [{ swap: { type: "core", pool_key: key, sqrt_ratio_limit: "0x0", skip_ahead: 0, ...(partial ? { allow_partial: true } : {}) } }],
       ...(route === "target-unaccounted" ? {} : { hop_accounting: [{
         token_in: tokenIn, token_out: tokenOut, amount_in: amount, amount_out: out,
         components: [{ kind: "core_fee", token: tokenIn, amount: (BigInt(amount) / 1_000n).toString() }, { kind: "core_fee", token: tokenOut, amount: "0" }],
@@ -584,6 +587,7 @@ describe("any-ratio deposit through MCP", () => {
     "an unknown contract behind AllowanceHolder": () => ({ operator: OTHER, target: OTHER }),
     "a Settler of another chain": () => ({ operator: MAINNET_SETTLER, target: MAINNET_SETTLER }),
     "another spender than the Settler": () => ({ operator: OTHER }),
+    "less of the sold token": ({ amount }) => ({ amount: amount - 1n }),
     "another recipient": () => ({ recipient: OTHER }),
     "another bought token": () => ({ buyToken: DAI }),
     "a lower minimum than stated": ({ minimum }) => ({ minimum: minimum - 1n }),
@@ -615,6 +619,38 @@ describe("any-ratio deposit through MCP", () => {
     expect(value.terms.swap.unavailable_sources[0].message).toContain("instead of the");
   });
 
+  it("refuses a native 0x sale that could also pull a token", async () => {
+    for (const tamper of [() => ({ token: DAI, amount: 100n, value: E18 / 2n }), ({ amount }: Json) => ({ token: DAI, value: amount })]) {
+      const { spy } = mockWorld({ ekubo: NO_ROUTE, zeroX: 1_000_000, tamper });
+      expect(content(await failure({ ...args, amount1: "0" })).error.details).toContainEqual(expect.objectContaining({ code: "swap_terms_mismatch" }));
+      spy.mockRestore();
+    }
+  });
+
+  it("refuses quotes that cannot fund the deposit", async () => {
+    const refusal = async (input: Json) => JSON.stringify(content(await failure(input)).error.details);
+    // The router's address has no code there, so calling it swaps nothing.
+    mockWorld({ route: "elsewhere" });
+    expect(await refusal({ ...args, chain_id: "300" })).toContain("needs a router this chain does not have");
+    mockWorld({ route: "elsewhere", ekuboPartial: true, zeroX: ZERO_X_EMPTY });
+    expect(await refusal({ ...args, amount0: "0", amount1: E18.toString() })).toContain("may sell only part");
+    const tokenMetadata = { buyToken: { buyTaxBps: "100", sellTaxBps: "0" }, sellToken: { buyTaxBps: "0" } };
+    mockWorld({ ekubo: NO_ROUTE, zeroXExtra: { tokenMetadata } });
+    expect(await refusal(args)).toContain("taxes transfers");
+  });
+
+  it("keeps what a swap bought when it moves the price out of the range", async () => {
+    // Only the firm route trades through the target pool, and past the range.
+    const thin = { ...STATE, liquidity: (20n * E18).toString() };
+    mockWorld({ state: thin, route: (quotes) => (quotes === 1 ? "elsewhere" : "target"), zeroX: ZERO_X_EMPTY });
+    const { value, plan } = await success({ ...args, tick_lower: -1_000, tick_upper: 1_000 });
+    const { max0, max1 } = depositArgs(plan);
+    expect(max0).toBeGreaterThan(0n);
+    expect(max1).toBe(0n);
+    expect(value.terms.expected_left_with_sender.amount1).toBe(value.terms.swap.expected_received);
+    expect(describeSteps(plan)).not.toContain("approve positions");
+  });
+
   it("never lets a swap lose more than its tolerance to rounding", async () => {
     const below = ({ minimum }: Json) => ({ minimum: minimum - 1n });
     const minBuyAmount = (value: string) => ({ minBuyAmount: value });
@@ -624,6 +660,9 @@ describe("any-ratio deposit through MCP", () => {
     mockWorld({ ekubo: NO_ROUTE, zeroX: 1_000_000 });
     const { swap } = (await success({ ...args, swap_slippage_bps: 0 })).value.terms;
     expect(swap.minimum_received).toBe(swap.expected_received);
+    // The router's minimum for 1 bps of 100,011 units is 100,000, a unit too low.
+    mockWorld({ route: "elsewhere", ekubo: 1_000_000, zeroX: ZERO_X_EMPTY });
+    expect(content(await failure({ ...args, amount0: "200012", swap_slippage_bps: 1 })).error.details).toContainEqual(expect.objectContaining({ source: "ekubo", code: "swap_terms_mismatch" }));
     // Of two units, the router's minimum for 50 bps is one.
     mockWorld({ route: "elsewhere", ekubo: 1_000_000, zeroX: ZERO_X_EMPTY });
     expect(content(await failure({ ...args, amount0: "4" })).error.details).toContainEqual(expect.objectContaining({ source: "ekubo", code: "swap_terms_mismatch" }));

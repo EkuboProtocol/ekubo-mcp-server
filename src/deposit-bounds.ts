@@ -302,7 +302,7 @@ export function lossIfPriceMovesTo(sqrtPrice: bigint, range: RangePrices) {
 /**
  * What is lost by depositing at `depositPrice` and having the price return: the
  * value put in, less what the same liquidity is worth at the range's price, as
- * a share of what is put in. The liquidity cancels out.
+ * a share of what is put in, rounded up. The liquidity cancels out.
  */
 function lossBps(range: RangePrices, depositPrice: bigint): number {
   const { sqrtPrice } = range;
@@ -316,7 +316,8 @@ function lossBps(range: RangePrices, depositPrice: bigint): number {
   const deposited = valueAt(depositPrice);
   const kept = valueAt(sqrtPrice);
   if (deposited <= kept) return 0;
-  return Number(((deposited - kept) * 1_000_000n) / deposited) / 100;
+  const lost = (deposited - kept) * 1_000_000n;
+  return Number((lost + deposited - 1n) / deposited) / 100;
 }
 
 /**

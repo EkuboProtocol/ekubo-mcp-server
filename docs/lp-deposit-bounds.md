@@ -5,7 +5,8 @@ How `prepare_lp_position_deposit` (`slippage_bps`) and
 Both use `src/deposit-bounds.ts`, and the same inputs give the same calls. The
 interface follows the same rule on EVM chains (`src/util/evm/depositBounds.ts`) and has
 the same vectors (`test/fixtures/deposit-bounds.vectors.json`), except that its floor
-without price checks is still one unit lower (see below).
+without price checks is still one unit lower (see below) and the reported losses are
+rounded up here.
 
 These bounds cap what front-running a deposit can take. They do not prevent it,
 and they assume the expected price was the market's in the first place.

@@ -22,7 +22,7 @@ import {
   sqrtPriceAfterInputs,
   swapPrice,
 } from "./any-ratio-math.js";
-import { positionsV3Address } from "./contracts.js";
+import { hasYulRouter, positionsV3Address } from "./contracts.js";
 import {
   canCheckPoolPrice,
   type DepositBounds,
@@ -421,18 +421,55 @@ function reportedFailures(failures: CandidateFailure[]) {
 }
 
 /**
- * Whether a minimum keeps the output within the tolerance. Integers cannot
- * always hold it exactly: the bound is rounded down, or up where one base unit
- * is a notable part of the output.
+ * Whether a minimum keeps the output within the tolerance. 0x rounds the exact
+ * bound down to a base unit and takes nothing finer than a basis point. That is
+ * accepted where a unit is next to nothing of the output.
  */
 function isWithinSwapTolerance(
-  { amountOut }: QuoteCandidate,
+  { amountOut, source }: QuoteCandidate,
   minimumAmountOut: bigint,
   slippageBps: number,
 ): boolean {
   const kept = amountOut * BigInt(10_000 - slippageBps);
-  const rounding = amountOut < NOTABLE_UNIT_OUTPUT ? 9_999n : 0n;
-  return minimumAmountOut >= (kept + rounding) / 10_000n;
+  const isRounded = source === "0x" && amountOut >= NOTABLE_UNIT_OUTPUT;
+  return minimumAmountOut >= (kept + (isRounded ? 0n : 9_999n)) / 10_000n;
+}
+
+/** Why a quote cannot fund a deposit, whatever its minimum. Null if it can. */
+function unusableQuote(
+  { chainId }: Validated,
+  plan: RatioSwap,
+  { amountIn, raw, source }: QuoteCandidate,
+): string | null {
+  if (amountIn !== plan.amount) {
+    return `sells ${amountIn} base units instead of the ${plan.amount} asked for`;
+  }
+  if (source !== "ekubo") {
+    return hasTransferTax(raw) ? "is for a token that taxes transfers" : null;
+  }
+  // A call to an address without code succeeds and swaps nothing.
+  if (!hasYulRouter(chainId)) return "needs a router this chain does not have";
+  return allowsPartialFill(raw as EvmQuoterQuote)
+    ? "may sell only part of the amount"
+    : null;
+}
+
+function allowsPartialFill({ splits }: EvmQuoterQuote): boolean {
+  return splits.some(({ route }) =>
+    route.some(({ swap, limit_orders: orders }) =>
+      Boolean(swap?.allow_partial ?? orders?.allow_partial),
+    ),
+  );
+}
+
+/** Less than the minimum would arrive, or less be sold, than 0x states. */
+function hasTransferTax(raw: unknown): boolean {
+  const { tokenMetadata } = raw as {
+    tokenMetadata?: Record<string, Record<string, unknown> | null> | null;
+  };
+  return Object.values(tokenMetadata ?? {}).some((taxes) =>
+    Object.values(taxes ?? {}).some((bps) => Number(bps ?? 0) > 0),
+  );
 }
 
 /**
@@ -451,10 +488,11 @@ function assertSwapTerms(
   { candidate, prepared, minimumAmountOut }: ExecutableSwap,
 ) {
   const { tokenIn, tokenOut } = swapIntent(input, pool, plan);
-  if (candidate.amountIn !== plan.amount) {
+  const unusable = unusableQuote(input, plan, candidate);
+  if (unusable !== null) {
     throw new ServiceError(
       "swap_terms_mismatch",
-      `The ${candidate.source} quote sells ${candidate.amountIn} base units instead of the ${plan.amount} asked for, so it was refused`,
+      `The ${candidate.source} quote ${unusable}, so it was refused`,
     );
   }
   const matches =
@@ -513,8 +551,9 @@ function zeroXTermsMatch(swap: {
     holders.every((holder) => getAddress(holder) === ALLOWANCE_HOLDER),
     operator === target && isSettler(swap.chainId, target),
     swap.value === (isNativeInput ? swap.amount : 0n),
-    // A native sale is paid for by the value, so there is no token to pull.
-    isNativeInput || (token === swap.tokenIn && amount === swap.amount),
+    // 0x names the zero address for a native sale. Any other token here would
+    // let the Settler pull it through a standing allowance.
+    token === swap.tokenIn && amount === swap.amount,
     slippage.recipient === swap.sender,
     slippage.buyToken === buyToken,
     slippage.minAmountOut >= swap.minimumAmountOut,
