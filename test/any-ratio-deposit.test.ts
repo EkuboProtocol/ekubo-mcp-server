@@ -72,6 +72,25 @@ describe("any-ratio maths", () => {
     expect(swap.amount * 1_000n).toBeLessThan(E18);
   });
 
+  it("finishes sizing a swap of a few thousand units", () => {
+    const prices = range(0, -100_000, 100_000);
+    const first = planRatioSwap({ amount0: 0n, amount1: 10_000n }, prices)!;
+    // The size bisects to neighbours that can get no closer.
+    for (const bought of [102n, 101n, 99n, 50n, 1n]) {
+      const settled = settleRatioSwap({ amount0: 0n, amount1: 10_000n }, prices, { numerator: 100n, denominator: bought }, first, () => prices.sqrtPrice);
+      expect(settled!.amount).toBeGreaterThan(0n);
+      expect(settled!.amount).toBeLessThan(10_000n);
+    }
+    for (let amount = 1n; amount < 60n; amount++) {
+      settleRatioSwap({ amount0: amount, amount1: 0n }, prices, { numerator: 98n, denominator: 100n }, { sellToken0: true, amount }, () => prices.sqrtPrice);
+    }
+  });
+
+  it("swaps when next to nothing could be deposited without it", () => {
+    const edge = range(99_990, -100_000, 100_000);
+    expect(planRatioSwap({ amount0: 1n, amount1: E18 }, edge)?.sellToken0).toBe(false);
+  });
+
   it("rejects amounts too small to deposit", () => {
     expect(depositTerms({ amount0: 0n, amount1: 1n }, range(0, -100_000, 100_000), 100)).toBeNull();
   });
@@ -160,6 +179,9 @@ const DAI = "0x50c5725949A6F0c72E6C4a641F24049A917DB0Cb";
 const CORE = "0x00000000000014aA86C5d3c41765bb24e11bd701";
 const OWNER = getAddress("0x1111111111111111111111111111111111111111");
 const OTHER = getAddress("0x2222222222222222222222222222222222222222");
+// 0x's current Settlers on Base and Ethereum, read from its registry on 2026-12-28.
+const SETTLER = "0x7130a552999C7e2cae6B38F9336e90c457ABD47d";
+const MAINNET_SETTLER = "0xD2666EF1f105e504034cf87af517a121C59f46f4";
 const HOLDER = getAddress("0x0000000000001fF3684f28c67538d4D072C22734");
 const ZERO_X_NATIVE = "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE";
 const SECRET = "zero-x-secret-for-redaction-test";
@@ -234,6 +256,8 @@ interface World {
   /** Changes what the 0x transaction encodes. */
   tamper?: (terms: Json) => Json;
   zeroXExtra?: Json;
+  /** The share of what is asked for that Ekubo's route can sell. */
+  ekuboFills?: number;
   tokens?: () => Response;
 }
 
@@ -243,7 +267,7 @@ function mockWorld(world: World = {}) {
   const pool = world.pool ?? TARGET;
   const requested: URL[] = [];
   const handlers: Record<string, (url: URL) => Response> = {
-    "quoter.test": (url) => answer(world.ekubo ?? 999_000, (rate) => ekuboQuote(url, rate, world.route ?? "target", pool)),
+    "quoter.test": (url) => answer(world.ekubo ?? 999_000, (rate) => ekuboQuote(url, rate, world.route ?? "target", pool, world.ekuboFills)),
     "api.0x.org": (url) => answer(world.zeroX ?? 998_000, (rate) => zeroXQuote(url, rate, world)),
     "api.test": (url) => {
       if (url.pathname.startsWith("/tokens/batch")) return world.tokens?.() ?? Response.json([]);
@@ -255,7 +279,7 @@ function mockWorld(world: World = {}) {
       }
       return Response.json({
         pool_id: pool.pool_id,
-        pool_key: { ...pool.pool_key, config: undefined, extension: pool.decoded_config.extension, fee: "0x0", tick_spacing: "0x3e8", stableswap_params: null },
+        pool_key: { ...pool.pool_key, config: undefined, extension: pool.decoded_config.extension, fee: "0x0", ...(pool.decoded_config.pool_type === "concentrated" ? { tick_spacing: "0x3e8", stableswap_params: null } : { tick_spacing: null, stableswap_params: pool.decoded_config.stableswap_params }) },
         state: world.state === undefined ? STATE : world.state,
       });
     },
@@ -272,8 +296,9 @@ function answer(source: number | (() => Response), quote: (rate: number) => Resp
   return typeof source === "function" ? source() : quote(source);
 }
 
-function ekuboQuote(url: URL, rate: number, route: string, pool: ReturnType<typeof keyFor>) {
-  const [, , amount, tokenIn, tokenOut] = url.pathname.split("/") as [string, string, string, string, string];
+function ekuboQuote(url: URL, rate: number, route: string, pool: ReturnType<typeof keyFor>, fills = 1) {
+  const [, , asked, tokenIn, tokenOut] = url.pathname.split("/") as [string, string, string, string, string];
+  const amount = ((BigInt(asked!) * BigInt(fills * 100)) / 100n).toString();
   const out = ((BigInt(amount) * BigInt(rate)) / 1_000_000n).toString();
   // Another pool of the same pair.
   const key = route === "elsewhere" ? { ...pool.pool_key, config: ELSEWHERE.pool_key.config } : pool.pool_key;
@@ -281,7 +306,7 @@ function ekuboQuote(url: URL, rate: number, route: string, pool: ReturnType<type
     block_number: 1, block_hash: "0x01", total_calculated: out, estimated_gas_cost: 25_000, price_impact: 0.001,
     splits: [{
       amount_specified: amount, amount_calculated: out,
-      route: [{ swap: { type: "core", pool_key: key, sqrt_ratio_limit: "0x0", skip_ahead: 0 } }],
+      route: [{ swap: { type: "core", pool_key: key, sqrt_ratio_limit: "0x0", skip_ahead: 0, ...(fills < 1 ? { allow_partial: true } : {}) } }],
       ...(route === "target-unaccounted" ? {} : { hop_accounting: [{
         token_in: tokenIn, token_out: tokenOut, amount_in: amount, amount_out: out,
         components: [{ kind: "core_fee", token: tokenIn, amount: (BigInt(amount) / 1_000n).toString() }, { kind: "core_fee", token: tokenOut, amount: "0" }],
@@ -305,12 +330,12 @@ function zeroXQuote(url: URL, rate: number, world: World) {
   if (!url.searchParams.has("taker")) return Response.json(quote);
   const terms = {
     to: HOLDER, value: isNative ? amount : 0n, token: isNative ? NATIVE : query("sellToken"), amount,
-    recipient: query("taker"), buyToken: query("buyToken"), minimum, ...world.tamper?.({ minimum, amount }),
+    recipient: query("taker"), buyToken: query("buyToken"), minimum, operator: SETTLER, target: SETTLER, ...world.tamper?.({ minimum, amount }),
   };
   const inner = encodeFunctionData({ abi: SETTLER_ABI, functionName: "execute", args: [
     { recipient: terms.recipient as `0x${string}`, buyToken: terms.buyToken as `0x${string}`, minAmountOut: terms.minimum }, [], `0x${"00".repeat(32)}`,
   ] });
-  const data = encodeFunctionData({ abi: HOLDER_ABI, functionName: "exec", args: [OTHER, terms.token as `0x${string}`, terms.amount, OTHER, inner] });
+  const data = encodeFunctionData({ abi: HOLDER_ABI, functionName: "exec", args: [terms.operator as `0x${string}`, terms.token as `0x${string}`, terms.amount, terms.target as `0x${string}`, inner] });
   return Response.json({ ...quote, transaction: { to: terms.to, data, value: terms.value.toString(), gas: "500000" } });
 }
 
@@ -517,9 +542,12 @@ describe("any-ratio deposit through MCP", () => {
         const { liquidity_protection: protection, request } = content(exact);
         expect([protection.maximum_amount0, protection.maximum_amount1][1 - used]).toBe("0");
         expect(request.max_amount0).toBe(E18.toString());
-        // The second leaves too little of the unused token to be worth a swap.
-        const dust = used === 0 ? { amount0: E18.toString(), amount1: "3" } : { amount0: "3", amount1: E18.toString() };
-        const plans = [exactPlan, (await success({ ...shared, amount1: E18.toString() })).plan, (await success({ ...shared, ...dust })).plan];
+        // Too little of the unused token to be worth a swap stays in the wallet.
+        const small = (E18 / 10_000n).toString();
+        const leftover = await success({ ...shared, ...(used === 0 ? { amount1: small } : { amount0: small, amount1: E18.toString() }) });
+        expect(leftover.value.terms.swap).toBeNull();
+        expect(leftover.value.terms.expected_left_with_sender[used === 0 ? "amount1" : "amount0"]).toBe(small);
+        const plans = [exactPlan, (await success({ ...shared, amount1: E18.toString() })).plan, leftover.plan];
         for (const plan of plans) {
           const encoded = depositArgs(plan);
           expect([encoded.max0, encoded.max1][1 - used]).toBe(0n);
@@ -552,6 +580,10 @@ describe("any-ratio deposit through MCP", () => {
 
   for (const [name, tamper] of Object.entries<(terms: Json) => Json>({
     "another target": () => ({ to: OTHER }),
+    // Only 0x's own Settler is known to enforce the minimum in its calldata.
+    "an unknown contract behind AllowanceHolder": () => ({ operator: OTHER, target: OTHER }),
+    "a Settler of another chain": () => ({ operator: MAINNET_SETTLER, target: MAINNET_SETTLER }),
+    "another spender than the Settler": () => ({ operator: OTHER }),
     "another recipient": () => ({ recipient: OTHER }),
     "another bought token": () => ({ buyToken: DAI }),
     "a lower minimum than stated": ({ minimum }) => ({ minimum: minimum - 1n }),
@@ -571,6 +603,51 @@ describe("any-ratio deposit through MCP", () => {
       expect(refused.details).toContainEqual(expect.objectContaining({ code: "swap_terms_mismatch" }));
     });
   }
+
+  it("never deposits from more than the caller gave", async () => {
+    // A quote for less than was asked, while the calldata still sells all of it.
+    mockWorld({ route: "elsewhere", ekubo: NO_ROUTE, zeroX: 999_900, zeroXExtra: { sellAmount: "100" } });
+    expect(content(await failure(args)).error.details).toContainEqual(expect.objectContaining({ source: "0x", code: "swap_terms_mismatch" }));
+    // A route that can only sell part of it would leave an allowance behind.
+    mockWorld({ route: "elsewhere", ekuboFills: 0.9, zeroX: 990_000 });
+    const { value } = await success({ ...args, amount0: "0", amount1: E18.toString() });
+    expect(value.terms.swap).toMatchObject({ source: "0x", unavailable_sources: [{ source: "ekubo", code: "swap_terms_mismatch" }] });
+    expect(value.terms.swap.unavailable_sources[0].message).toContain("instead of the");
+  });
+
+  it("never lets a swap lose more than its tolerance to rounding", async () => {
+    const below = ({ minimum }: Json) => ({ minimum: minimum - 1n });
+    const minBuyAmount = (value: string) => ({ minBuyAmount: value });
+    // One unit under a quote, with no loss allowed.
+    mockWorld({ ekubo: NO_ROUTE, zeroX: 1_000_000, tamper: below, zeroXExtra: minBuyAmount((E18 / 2n - 1n).toString()) });
+    expect(content(await failure({ ...args, swap_slippage_bps: 0 })).error.details).toContainEqual(expect.objectContaining({ code: "swap_terms_mismatch" }));
+    mockWorld({ ekubo: NO_ROUTE, zeroX: 1_000_000 });
+    const { swap } = (await success({ ...args, swap_slippage_bps: 0 })).value.terms;
+    expect(swap.minimum_received).toBe(swap.expected_received);
+    // Of two units, the router's minimum for 50 bps is one.
+    mockWorld({ route: "elsewhere", ekubo: 1_000_000, zeroX: ZERO_X_EMPTY });
+    expect(content(await failure({ ...args, amount0: "4" })).error.details).toContainEqual(expect.objectContaining({ source: "ekubo", code: "swap_terms_mismatch" }));
+  });
+
+  it("refuses bounds that a full-range or stableswap pool does not have", async () => {
+    const poolWith = (centerTick: number, amplification: number) =>
+      derivePoolId({ token0: NATIVE, token1: USDC, extension: NATIVE, fee: "0", stableswapParams: { centerTick, amplification } }) as ReturnType<typeof keyFor>;
+    for (const [pool, lower, upper] of [[poolWith(0, 0), -88_722_835, 88_722_835], [poolWith(16, 10), -86_627, 86_659]] as const) {
+      const { spy, quotes } = mockWorld({ pool, route: "elsewhere" });
+      const shared = { ...args, pool_id: pool.pool_id };
+      const { amount0: max_amount0, amount1: _1, swap_slippage_bps: _s, deposit_slippage_bps: slippage_bps, ...rest } = shared;
+      const exact = (bounds: Json) => rpc("tools/call", { name: "prepare_lp_position_deposit", arguments: { ...rest, max_amount0, max_amount1: max_amount0, slippage_bps, ...bounds } });
+      for (const error of [content(await failure(shared)).error, content(await exact({})).error]) {
+        expect(error).toMatchObject({ code: "invalid_bounds" });
+        expect(error.message).toContain(`tick_lower ${lower} and tick_upper ${upper}`);
+      }
+      expect(quotes()).toHaveLength(0);
+      const bounds = { tick_lower: lower, tick_upper: upper };
+      await success({ ...shared, ...bounds });
+      expect((await exact(bounds)).isError).toBeUndefined();
+      spy.mockRestore();
+    }
+  });
 
   it("refuses a 0x approval to any address but AllowanceHolder", async () => {
     mockWorld({ ekubo: NO_ROUTE, zeroXExtra: { issues: { allowance: { actual: "0", spender: OTHER } } } });

@@ -114,6 +114,45 @@ describe("deposit bounds", () => {
     expect(withoutUnusedToken(both, priced(1_500))).toEqual(both);
   });
 
+  it("never accepts a price past the tolerance for a few base units", () => {
+    for (const [lower, upper] of [[-88_722_000, 88_722_000], [-290_000, 50_000], [-15_000, 250_000]] as const) {
+      const range = { sqrtPrice: at(0), sqrtPriceLower: at(lower), sqrtPriceUpper: at(upper) };
+      for (const amount of [2n, 100n, 201n, 5_000n, 1_000_003n]) {
+        for (const toleranceBps of [1, 100, 1_000]) {
+          const bounds = depositBounds({ maximum: { amount0: amount, amount1: amount * 3n }, range, toleranceBps, checksPrice: false });
+          if (bounds === null) continue;
+          expect(goesThrough(bounds, range, range.sqrtPrice)).toBe(true);
+          const edge = Math.ceil(Math.log(1 + toleranceBps / 10_000) * 1e6);
+          for (const tick of [edge + 1, edge * 2, 500_000, 1_000_000]) {
+            for (const past of [tick, -tick]) {
+              if (past < upper && past > lower) expect(goesThrough(bounds, range, at(past))).toBe(false);
+            }
+          }
+        }
+      }
+    }
+    // Two units in a full range: one unit of liquidity would still be there at +170%.
+    const range = { sqrtPrice: at(0), sqrtPriceLower: at(-88_722_000), sqrtPriceUpper: at(88_722_000) };
+    expect(depositBounds({ maximum: { amount0: 2n, amount1: 2n }, range, toleranceBps: 100, checksPrice: false })!.minimumLiquidity).toBe(2n);
+    expect(depositBounds({ maximum: { amount0: 1n, amount1: 1n }, range, toleranceBps: 100, checksPrice: false })).toBeNull();
+  });
+
+  it("expects what Core takes, which it rounds up", () => {
+    const range = { sqrtPrice: at(0), sqrtPriceLower: at(-88_722_000), sqrtPriceUpper: at(88_722_000) };
+    expect(depositBounds({ maximum: { amount0: 2n, amount1: 2n }, range, toleranceBps: 100, checksPrice: true })!.expected).toEqual({ amount0: 2n, amount1: 2n });
+  });
+
+  it("works at the ends of the price range", () => {
+    for (const checksPrice of [true, false]) {
+      for (const tick of [88_722_000, 88_722_835]) {
+        const high = { sqrtPrice: at(tick), sqrtPriceLower: at(-1_000), sqrtPriceUpper: at(1_000) };
+        expect(depositBounds({ maximum: { amount0: 0n, amount1: 10n ** 22n }, range: high, toleranceBps: 100, checksPrice })).not.toBeNull();
+        const low = { ...high, sqrtPrice: at(-tick) };
+        expect(depositBounds({ maximum: { amount0: 10n ** 22n, amount1: 0n }, range: low, toleranceBps: 100, checksPrice })).not.toBeNull();
+      }
+    }
+  });
+
   it("refuses more than Core can hold instead of failing on it", () => {
     const range = { sqrtPrice: at(0), sqrtPriceLower: at(1_000), sqrtPriceUpper: at(2_000) };
     for (const checksPrice of [true, false]) {

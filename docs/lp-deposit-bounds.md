@@ -3,8 +3,9 @@
 How `prepare_lp_position_deposit` (`slippage_bps`) and
 `prepare_lp_position_deposit_any_ratio` (`deposit_slippage_bps`) bound a deposit.
 Both use `src/deposit-bounds.ts`, and the same inputs give the same calls. The
-interface follows the same rule on EVM chains (`src/util/evm/depositBounds.ts`), and
-`test/fixtures/deposit-bounds.vectors.json` holds the shared vectors.
+interface follows the same rule on EVM chains (`src/util/evm/depositBounds.ts`) and has
+the same vectors (`test/fixtures/deposit-bounds.vectors.json`), except that its floor
+without price checks is still one unit lower (see below).
 
 These bounds cap what front-running a deposit can take. They do not prevent it,
 and they assume the expected price was the market's in the first place.
@@ -65,7 +66,10 @@ in the result are what the plan can take.
 Oracle, BoostedFees and MEVCapture, on chains with the router. Extensions that need
 a signature for every swap, such as Fynd, would make it always revert, and unknown
 ones might. There the maxima are trimmed to the ratio at `s` and `minLiquidity` is
-the *larger* liquidity of the two edges, ignoring an edge past the end of the range.
+the *larger* liquidity of the two edges plus one unit, ignoring an edge past the end of
+the range. The unit is there because the contract rounds liquidity down: with a few
+base units, a price far past the edge can still give what the edge gives. Amounts too
+small to tell the tolerance from the expected price are refused.
 It accepts no harmful price past the tolerance, but leaves less room on one side:
 -0.18%/+1% for -25%/+5% at 1%, and -0.07%/+1% for -25%/+2%. Past the end of the
 range the position no longer changes, so a further move costs no more.

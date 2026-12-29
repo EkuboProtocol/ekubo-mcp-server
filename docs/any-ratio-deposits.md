@@ -1,7 +1,8 @@
 # Deposits from any amounts
 
 `prepare_lp_position_deposit_any_ratio` takes any amounts of a pool's two tokens,
-including only one, and any tick range. It works out how much to swap and returns
+including only one, and any tick range the pool allows (full-range and stableswap
+pools have only one). It works out how much to swap and returns
 one atomic plan: approvals, swap, price checks, deposit, native refund, allowance
 cleanup.
 
@@ -31,8 +32,8 @@ tolerances, calls paid quote providers, and must not be run step by step.
 
 1. Take the amounts one unit of liquidity needs at the pool's indexed price. The
    swap is what brings the caller's amounts to that ratio (the formula behind the
-   interface's `planZapSwap`, in exact integers). Below 0.1% of its side it is
-   skipped.
+   interface's `planZapSwap`, in exact integers). It is skipped when less than 0.1%
+   of the value would be left over without it.
 2. Get an indicative quote for that size from Ekubo and 0x. It shows the real
    price after fees and impact, and what an Ekubo route puts through the target
    pool.
@@ -52,7 +53,7 @@ Both are required, have no server default and are never widened.
 
 | Argument | Bounds | Enforced by |
 | --- | --- | --- |
-| `swap_slippage_bps` | Swap output below its quote | The router's minimum output |
+| `swap_slippage_bps` | Swap output below its quote, rounded to a base unit (never down when a unit is worth over 0.1 bps) | The router's minimum output |
 | `deposit_slippage_bps` | Pool price away from the expected price when the deposit runs, up or down | On-chain price checks, see [LP deposit bounds](lp-deposit-bounds.md) |
 
 The interface starts both kinds of deposit at 1%, also in full-range pools. Take the
@@ -89,8 +90,11 @@ than they offered would not notice a short swap. So the 0x calldata is decoded
 and refused unless it goes to AllowanceHolder, approves only AllowanceHolder,
 sells exactly the token and amount asked for, sends exactly the native value,
 names the sender as recipient, and carries the bought token and stated minimum.
-The Settler address and the actions inside are not checked: Settler rotates, and
-AllowanceHolder limits it to the amount sold. A refused quote is reported in
+The contract behind AllowanceHolder must be a Settler, since only a Settler is known
+to enforce that minimum. Settlers are replaced every few weeks, so their addresses are
+derived from 0x's deployer (`src/zero-x-settler.ts`), which no one else can deploy
+from. The actions inside are not checked; the Settler reverts if they miss the minimum. A quote that sells less than was asked, from either
+provider, is refused as well. A refused quote is reported in
 `unavailable_sources` and the other provider is used.
 
 ## Not supported

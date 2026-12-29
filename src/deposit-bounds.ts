@@ -1,10 +1,10 @@
 import {
   amount0Delta,
   amount1Delta,
+  EVM_MAX_SQRT_RATIO,
+  EVM_MIN_SQRT_RATIO,
   fixedSqrtRatioToFloat,
   floatSqrtRatioToFixed,
-  liquidityToAmountBase,
-  liquidityToAmountQuote,
 } from "@ekubo/sdk";
 import { type Address, encodeFunctionData, type Hex } from "viem";
 import {
@@ -26,8 +26,6 @@ import type { PreparedTransaction } from "./execution-plan.js";
 import { decodePoolConfig } from "./pools.js";
 import {
   encodeRoute,
-  MAX_SQRT_RATIO,
-  MIN_SQRT_RATIO,
   YUL_ROUTER_ABI,
   YUL_ROUTER_ADDRESS,
 } from "./yul-router.js";
@@ -137,7 +135,7 @@ export function depositBounds(input: {
   const { sqrtPriceLower: lower, sqrtPriceUpper: upper } = range;
   return {
     maximum,
-    expected: amountsFor(expectedLiquidity, range),
+    expected: amountsFor(expectedLiquidity, maximum, range),
     expectedLiquidity,
     minimumLiquidity,
     checkedPrices: checksPrice ? edges : null,
@@ -166,7 +164,9 @@ function toleranceEdges(sqrtPrice: bigint, toleranceBps: number) {
   const squared = sqrtPrice * sqrtPrice;
   const representable = (value: bigint) =>
     floatSqrtRatioToFixed(
-      clamp(fixedSqrtRatioToFloat(value), MIN_SQRT_RATIO, MAX_SQRT_RATIO),
+      fixedSqrtRatioToFloat(
+        clamp(value, EVM_MIN_SQRT_RATIO, EVM_MAX_SQRT_RATIO),
+      ),
     );
   return {
     low: representable(integerSqrt((squared * BPS) / factor)),
@@ -194,6 +194,10 @@ function looseFloor(
  * The larger liquidity of the two edges, which makes both binding. An edge past
  * the end of the range binds nothing: every price beyond it gives the position
  * the range's end gives.
+ *
+ * One unit is added because the contract rounds liquidity down: with few units,
+ * prices far past an edge still give what the edge does. Amounts too small to
+ * tell the tolerance apart from the expected price are refused by that.
  */
 function strictFloor(
   maximum: PairAmounts,
@@ -209,7 +213,7 @@ function strictFloor(
     ...(high < upper ? [at(high)] : []),
   ];
   if (floors.length === 0) return smaller(at(low), at(high));
-  return floors.reduce((a, b) => (a > b ? a : b));
+  return floors.reduce((a, b) => (a > b ? a : b)) + 1n;
 }
 
 /** The prices the liquidity floor and the price check both accept. */
@@ -234,20 +238,23 @@ function acceptedPrices(
   };
 }
 
-function amountsFor(liquidity: bigint, range: RangePrices): PairAmounts {
-  const { sqrtPriceLower, sqrtPriceUpper } = range;
-  const within = clamp(range.sqrtPrice, sqrtPriceLower, sqrtPriceUpper);
+/** What Core takes for this liquidity. It rounds up, but never past the maxima. */
+function amountsFor(
+  liquidity: bigint,
+  maximum: PairAmounts,
+  range: RangePrices,
+): PairAmounts {
+  const { sqrtPriceLower: lower, sqrtPriceUpper: upper } = range;
+  const within = clamp(range.sqrtPrice, lower, upper);
   return {
-    amount0: liquidityToAmountBase({
-      sqrtPriceLower: within,
-      sqrtPriceUpper,
-      liquidity,
-    }),
-    amount1: liquidityToAmountQuote({
-      sqrtPriceLower,
-      sqrtPriceUpper: within,
-      liquidity,
-    }),
+    amount0: smaller(
+      maximum.amount0,
+      amount0Delta(within, upper, liquidity, true),
+    ),
+    amount1: smaller(
+      maximum.amount1,
+      amount1Delta(lower, within, liquidity, true),
+    ),
   };
 }
 

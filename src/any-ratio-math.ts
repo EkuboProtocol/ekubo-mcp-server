@@ -88,8 +88,8 @@ export function amountsPerLiquidity(range: RangePrices) {
  * to arrive. Rearranged from the interface's `planZapSwap`
  * (`src/util/common/zap.ts`), in exact integers.
  *
- * A swap of less than 0.1% of its side is not worth its cost, unless nothing
- * could be deposited without it.
+ * A swap is not worth its cost when less than 0.1% of the value would be left
+ * over without it.
  */
 export function planRatioSwap(
   amounts: PairAmounts,
@@ -109,11 +109,23 @@ export function planRatioSwap(
     : (-excess * numerator) / perPrice;
   const available = sellToken0 ? amounts.amount0 : amounts.amount1;
   const amount = wanted > available ? available : wanted;
-  if (amount === 0n) return null;
-  if (amount * 1_000n < available && liquidityFor(amounts, range) > 0n) {
-    return null;
-  }
+  if (amount === 0n || isNearlyAllUsed(amounts, range)) return null;
   return { sellToken0, amount };
+}
+
+/** Whether the range takes all but 0.1% of the value as the amounts are. */
+function isNearlyAllUsed(amounts: PairAmounts, range: RangePrices): boolean {
+  const { numerator, denominator } = poolPrice(range.sqrtPrice);
+  const valueOf = ({ amount0, amount1 }: PairAmounts) =>
+    amount0 * numerator + amount1 * denominator;
+  const liquidity = liquidityFor(amounts, range);
+  const taken = amountsPerLiquidity(range);
+  const used = {
+    amount0: liquidity * taken.amount0,
+    amount1: liquidity * taken.amount1,
+  };
+  const total = valueOf(amounts) * Q256;
+  return (total - valueOf(used)) * 1_000n < total;
 }
 
 /**
@@ -142,7 +154,7 @@ export function settleRatioSwap(
   }
   let low = 0n;
   let high = first.amount;
-  while ((high - low) * 10_000n > high) {
+  while (high - low > 1n && (high - low) * 10_000n > high) {
     const middle = (low + high) / 2n;
     if (wantedAfter(middle) >= middle) low = middle;
     else high = middle;

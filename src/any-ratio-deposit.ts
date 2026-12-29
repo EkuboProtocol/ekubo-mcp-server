@@ -49,7 +49,7 @@ import {
 } from "./execution-plan.js";
 import {
   assertLiquidityExtensionActive,
-  assertTickSpacing,
+  assertPoolBounds,
   DEPOSIT_FAILURE_POLICY,
   depositProtection,
   depositProtectionNote,
@@ -64,6 +64,7 @@ import {
 import { decodePoolConfig, getPool, getPoolLiquidity } from "./pools.js";
 import { quoteJurisdiction } from "./token-restrictions.js";
 import type { EvmQuoterQuote } from "./yul-router.js";
+import { isSettler } from "./zero-x-settler.js";
 
 type Fetcher = typeof fetch;
 
@@ -139,6 +140,8 @@ const SETTLER_ABI = parseAbi([
  * and say what goes through each.
  */
 const ZERO_X_EKUBO_SOURCE = "Ekubo_V3";
+/** Below this output one base unit is worth more than 0.1 bps of it. */
+const NOTABLE_UNIT_OUTPUT = 100_000n;
 /** From here a price gap or move is worth telling the user about. */
 const NOTABLE_BPS = 100;
 /** Less accepted price movement than this and ordinary trading can revert it. */
@@ -184,7 +187,7 @@ export async function prepareAnyRatioDeposit(
   if (terms === null) {
     throw new ServiceError(
       "invalid_liquidity",
-      "These amounts give no liquidity in this range within deposit_slippage_bps, or more than a pool can hold. Use other amounts or a different range.",
+      "These amounts give no liquidity in this range within deposit_slippage_bps (too few base units to hold that tolerance), or more than a pool can hold. Use other amounts or a different range.",
     );
   }
   const tokens = await getTokens(
@@ -255,7 +258,7 @@ async function targetPool(
   );
   assertLiquidityExtensionActive(input.chainId, pool.pool_key.config);
   const decodedConfig = decodePoolConfig(pool.pool_key.config);
-  assertTickSpacing(decodedConfig, input.tickLower, input.tickUpper);
+  assertPoolBounds(decodedConfig, input.tickLower, input.tickUpper);
   if (pool.pool_state === null) {
     throw new ServiceError(
       "uninitialized_pool",
@@ -418,10 +421,28 @@ function reportedFailures(failures: CandidateFailure[]) {
 }
 
 /**
+ * Whether a minimum keeps the output within the tolerance. Integers cannot
+ * always hold it exactly: the bound is rounded down, or up where one base unit
+ * is a notable part of the output.
+ */
+function isWithinSwapTolerance(
+  { amountOut }: QuoteCandidate,
+  minimumAmountOut: bigint,
+  slippageBps: number,
+): boolean {
+  const kept = amountOut * BigInt(10_000 - slippageBps);
+  const rounding = amountOut < NOTABLE_UNIT_OUTPUT ? 9_999n : 0n;
+  return minimumAmountOut >= (kept + rounding) / 10_000n;
+}
+
+/**
  * Checks that the calldata itself guarantees the minimum the deposit is sized
  * on. Without that, a short swap would let the deposit draw on other funds of
  * the sender's. Ekubo routes are encoded here from the same terms; 0x's come
  * from its API, so they are decoded.
+ *
+ * A swap that sells less than asked is refused too: what it leaves of the sold
+ * token fits neither the deposit nor its approval.
  */
 function assertSwapTerms(
   input: Validated,
@@ -430,14 +451,17 @@ function assertSwapTerms(
   { candidate, prepared, minimumAmountOut }: ExecutableSwap,
 ) {
   const { tokenIn, tokenOut } = swapIntent(input, pool, plan);
-  const floor =
-    (candidate.amountOut * BigInt(10_000 - input.swapSlippageBps)) / 10_000n;
-  // Providers round the minimum down by a base unit.
+  if (candidate.amountIn !== plan.amount) {
+    throw new ServiceError(
+      "swap_terms_mismatch",
+      `The ${candidate.source} quote sells ${candidate.amountIn} base units instead of the ${plan.amount} asked for, so it was refused`,
+    );
+  }
   const matches =
-    candidate.amountIn <= plan.amount &&
-    minimumAmountOut + 1n >= floor &&
+    isWithinSwapTolerance(candidate, minimumAmountOut, input.swapSlippageBps) &&
     (candidate.source === "ekubo" ||
       zeroXTermsMatch({
+        chainId: input.chainId,
         sender: input.sender,
         tokenIn,
         tokenOut,
@@ -457,6 +481,7 @@ function assertSwapTerms(
 }
 
 function zeroXTermsMatch(swap: {
+  chainId: string;
   sender: Address;
   tokenIn: Address;
   tokenOut: Address;
@@ -477,7 +502,7 @@ function zeroXTermsMatch(swap: {
       decodeFunctionData({ abi: SETTLER_ABI, data: outer[4] }),
     );
   if (!outer || !inner) return false;
-  const [, token, amount] = outer;
+  const [operator, token, amount, target] = outer;
   const [slippage] = inner;
   const holders = [swap.to, swap.spender ?? ALLOWANCE_HOLDER];
   const buyToken =
@@ -486,6 +511,7 @@ function zeroXTermsMatch(swap: {
       : swap.tokenOut;
   return [
     holders.every((holder) => getAddress(holder) === ALLOWANCE_HOLDER),
+    operator === target && isSettler(swap.chainId, target),
     swap.value === (isNativeInput ? swap.amount : 0n),
     // A native sale is paid for by the value, so there is no token to pull.
     isNativeInput || (token === swap.tokenIn && amount === swap.amount),

@@ -562,13 +562,38 @@ export function positionOwnerValidation(
   };
 }
 
-export function assertTickSpacing(
+/** Core's `stableswapActiveLiquidityTickRange`, also for full-range pools. */
+function requiredBounds({
+  center_tick: center,
+  amplification,
+}: {
+  center_tick: number;
+  amplification: number;
+}) {
+  const width = EVM_MAX_TICK >> amplification;
+  return {
+    lower: Math.max(EVM_MIN_TICK, center - width),
+    upper: Math.min(EVM_MAX_TICK, center + width),
+  };
+}
+
+/** Refuses the bounds Core would for this pool. */
+export function assertPoolBounds(
   decodedConfig: ReturnType<typeof decodePoolConfig>,
   tickLower: number,
   tickUpper: number,
 ) {
+  if (decodedConfig.pool_type !== "concentrated") {
+    const { lower, upper } = requiredBounds(decodedConfig.stableswap_params);
+    if (tickLower !== lower || tickUpper !== upper) {
+      throw new ServiceError(
+        "invalid_bounds",
+        `Every position in this ${decodedConfig.pool_type} pool has tick_lower ${lower} and tick_upper ${upper}`,
+      );
+    }
+    return;
+  }
   if (
-    decodedConfig.pool_type === "concentrated" &&
     (tickLower % decodedConfig.tick_spacing !== 0 ||
       tickUpper % decodedConfig.tick_spacing !== 0)
   ) {
@@ -730,7 +755,7 @@ export async function prepareLpPositionDeposit(
     );
   }
   const decodedConfig = decodePoolConfig(pool.pool_key.config);
-  assertTickSpacing(decodedConfig, input.tickLower, input.tickUpper);
+  assertPoolBounds(decodedConfig, input.tickLower, input.tickUpper);
 
   const sqrtPrice = isInitialized
     ? unsigned(sqrtRatioValue as string, "sqrt_ratio")
