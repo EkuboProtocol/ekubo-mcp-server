@@ -259,6 +259,8 @@ interface World {
   /** The share of what is asked for that Ekubo's route can sell. */
   ekuboFills?: number;
   ekuboPartial?: boolean;
+  /** Added to the only node of Ekubo's route. */
+  ekuboNode?: Json;
   tokens?: () => Response;
 }
 
@@ -270,7 +272,7 @@ function mockWorld(world: World = {}) {
   let quotes = 0;
   const route = () => typeof world.route === "function" ? world.route(++quotes) : world.route ?? "target";
   const handlers: Record<string, (url: URL) => Response> = {
-    "quoter.test": (url) => answer(world.ekubo ?? 999_000, (rate) => ekuboQuote(url, rate, route(), pool, world.ekuboFills, world.ekuboPartial)),
+    "quoter.test": (url) => answer(world.ekubo ?? 999_000, (rate) => ekuboQuote(url, rate, route(), pool, world.ekuboFills, world.ekuboPartial, world.ekuboNode)),
     "api.0x.org": (url) => answer(world.zeroX ?? 998_000, (rate) => zeroXQuote(url, rate, world)),
     "api.test": (url) => {
       if (url.pathname.startsWith("/tokens/batch")) return world.tokens?.() ?? Response.json([]);
@@ -299,7 +301,7 @@ function answer(source: number | (() => Response), quote: (rate: number) => Resp
   return typeof source === "function" ? source() : quote(source);
 }
 
-function ekuboQuote(url: URL, rate: number, route: string, pool: ReturnType<typeof keyFor>, fills = 1, partial = fills < 1) {
+function ekuboQuote(url: URL, rate: number, route: string, pool: ReturnType<typeof keyFor>, fills = 1, partial = fills < 1, extra: Json = {}) {
   const [, , asked, tokenIn, tokenOut] = url.pathname.split("/") as [string, string, string, string, string];
   const amount = ((BigInt(asked!) * BigInt(fills * 100)) / 100n).toString();
   const out = ((BigInt(amount) * BigInt(rate)) / 1_000_000n).toString();
@@ -309,7 +311,7 @@ function ekuboQuote(url: URL, rate: number, route: string, pool: ReturnType<type
     block_number: 1, block_hash: "0x01", total_calculated: out, estimated_gas_cost: 25_000, price_impact: 0.001,
     splits: [{
       amount_specified: amount, amount_calculated: out,
-      route: [{ swap: { type: "core", pool_key: key, sqrt_ratio_limit: "0x0", skip_ahead: 0, ...(partial ? { allow_partial: true } : {}) } }],
+      route: [{ swap: { type: "core", pool_key: key, sqrt_ratio_limit: "0x0", skip_ahead: 0, ...(partial ? { allow_partial: true } : {}) }, ...extra }],
       ...(route === "target-unaccounted" ? {} : { hop_accounting: [{
         token_in: tokenIn, token_out: tokenOut, amount_in: amount, amount_out: out,
         components: [{ kind: "core_fee", token: tokenIn, amount: (BigInt(amount) / 1_000n).toString() }, { kind: "core_fee", token: tokenOut, amount: "0" }],
@@ -322,7 +324,7 @@ function zeroXQuote(url: URL, rate: number, world: World) {
   const query = (name: string) => url.searchParams.get(name)!;
   const amount = BigInt(query("sellAmount"));
   const out = (amount * BigInt(rate)) / 1_000_000n;
-  const minimum = (out * BigInt(10_000 - Number(query("slippageBps") ?? 0))) / 10_000n;
+  const minimum = (out * BigInt(1_000_000 - Number(query("slippagePpm") ?? 0))) / 1_000_000n;
   const isNative = query("sellToken") === ZERO_X_NATIVE;
   const quote = {
     liquidityAvailable: true, sellAmount: amount.toString(), buyAmount: out.toString(), minBuyAmount: minimum.toString(),
@@ -635,8 +637,19 @@ describe("any-ratio deposit through MCP", () => {
     mockWorld({ route: "elsewhere", ekuboPartial: true, zeroX: ZERO_X_EMPTY });
     expect(await refusal({ ...args, amount0: "0", amount1: E18.toString() })).toContain("may sell only part");
     const tokenMetadata = { buyToken: { buyTaxBps: "100", sellTaxBps: "0" }, sellToken: { buyTaxBps: "0" } };
-    mockWorld({ ekubo: NO_ROUTE, zeroXExtra: { tokenMetadata } });
-    expect(await refusal(args)).toContain("taxes transfers");
+    // The flag counts on whichever kind of hop the router is given.
+    const orders = { forwardee: OTHER, token0: NATIVE, token1: USDC, start_level: 0, limit_level: 1, allow_partial: true };
+    mockWorld({ route: "elsewhere", ekuboNode: { limit_orders: orders }, zeroX: ZERO_X_EMPTY });
+    expect(await refusal({ ...args, amount0: "0", amount1: E18.toString() })).toContain("may sell only part");
+    // A tax reported by one provider rules out the token with both.
+    for (const ekubo of [NO_ROUTE, 999_000]) {
+      const { spy, quotes } = mockWorld({ ekubo, zeroXExtra: { tokenMetadata } });
+      expect(content(await failure({ ...args, amount0: "2000000" })).error).toMatchObject({ code: "transfer_tax_token" });
+      expect(quotes()).toHaveLength(2);
+      spy.mockRestore();
+    }
+    mockWorld({ ekubo: NO_ROUTE, zeroX: 1_000_000, zeroXExtra: { minBuyAmount: (2n * E18).toString() }, tamper: () => ({ minimum: 2n * E18 }) });
+    expect(await refusal({ ...args, swap_slippage_bps: 0 })).toContain("swap_terms_mismatch");
   });
 
   it("keeps what a swap bought when it moves the price out of the range", async () => {
@@ -663,6 +676,15 @@ describe("any-ratio deposit through MCP", () => {
     // The router's minimum for 1 bps of 100,011 units is 100,000, a unit too low.
     mockWorld({ route: "elsewhere", ekubo: 1_000_000, zeroX: ZERO_X_EMPTY });
     expect(content(await failure({ ...args, amount0: "200012", swap_slippage_bps: 1 })).error.details).toContainEqual(expect.objectContaining({ source: "ekubo", code: "swap_terms_mismatch" }));
+    // 0x rounds down as well, and is asked for a little less than the tolerance.
+    for (const [amount0, bps] of [["200012", 1], ["1999", 50], ["2000007", 1], [E18.toString(), 50], ["4", 5]] as const) {
+      const { spy } = mockWorld({ ekubo: NO_ROUTE, zeroX: 1_000_000 });
+      const { swap: rounded } = (await success({ ...args, amount0, swap_slippage_bps: bps })).value.terms;
+      const [least, expected] = [BigInt(rounded.minimum_received), BigInt(rounded.expected_received)];
+      expect(least * 10_000n).toBeGreaterThanOrEqual(expected * BigInt(10_000 - bps));
+      expect(rounded.slippage_bps).toBe(bps);
+      spy.mockRestore();
+    }
     // Of two units, the router's minimum for 50 bps is one.
     mockWorld({ route: "elsewhere", ekubo: 1_000_000, zeroX: ZERO_X_EMPTY });
     expect(content(await failure({ ...args, amount0: "4" })).error.details).toContainEqual(expect.objectContaining({ source: "ekubo", code: "swap_terms_mismatch" }));

@@ -117,7 +117,7 @@ describe("deposit bounds", () => {
   it("never accepts a price past the tolerance for a few base units", () => {
     for (const [lower, upper] of [[-88_722_000, 88_722_000], [-290_000, 50_000], [-15_000, 250_000]] as const) {
       const range = { sqrtPrice: at(0), sqrtPriceLower: at(lower), sqrtPriceUpper: at(upper) };
-      for (const amount of [2n, 100n, 201n, 5_000n, 1_000_003n]) {
+      for (const amount of [1n, 2n, 100n, 201n, 5_000n, 1_000_003n]) {
         for (const toleranceBps of [1, 100, 1_000]) {
           const bounds = depositBounds({ maximum: { amount0: amount, amount1: amount * 3n }, range, toleranceBps, checksPrice: false });
           if (bounds === null) continue;
@@ -134,12 +134,16 @@ describe("deposit bounds", () => {
     // Two units in a full range: one unit of liquidity would still be there at +170%.
     const range = { sqrtPrice: at(0), sqrtPriceLower: at(-88_722_000), sqrtPriceUpper: at(88_722_000) };
     expect(depositBounds({ maximum: { amount0: 2n, amount1: 2n }, range, toleranceBps: 100, checksPrice: false })!.minimumLiquidity).toBe(2n);
-    expect(depositBounds({ maximum: { amount0: 1n, amount1: 1n }, range, toleranceBps: 100, checksPrice: false })).toBeNull();
   });
 
   it("expects what Core takes, which it rounds up", () => {
     const range = { sqrtPrice: at(0), sqrtPriceLower: at(-88_722_000), sqrtPriceUpper: at(88_722_000) };
     expect(depositBounds({ maximum: { amount0: 2n, amount1: 2n }, range, toleranceBps: 100, checksPrice: true })!.expected).toEqual({ amount0: 2n, amount1: 2n });
+  });
+
+  it("keeps both tokens of a deposit of single units", () => {
+    const range = { sqrtPrice: at(0), sqrtPriceLower: at(-100_000), sqrtPriceUpper: at(100_000) };
+    expect(trimToRatio({ amount0: 1n, amount1: 1n }, range)).toEqual({ amount0: 1n, amount1: 1n });
   });
 
   it("works at the ends of the price range", () => {

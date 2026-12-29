@@ -1,6 +1,4 @@
 import {
-  amount0Delta,
-  amount1Delta,
   EVM_MAX_SQRT_RATIO,
   EVM_MIN_SQRT_RATIO,
   fixedSqrtRatioToFloat,
@@ -238,6 +236,18 @@ function acceptedPrices(
   };
 }
 
+const dividedUp = (value: bigint, by: bigint) => (value + by - 1n) / by;
+
+/**
+ * Core's `amount0Delta` and `amount1Delta`, rounded up. The SDK's `amount0Delta`
+ * can miss the last rounding and be a unit short, which for a few base units is
+ * all of them.
+ */
+const amount0For = (liquidity: bigint, lower: bigint, upper: bigint) =>
+  dividedUp(dividedUp(liquidity * Q128 * (upper - lower), upper), lower);
+const amount1For = (liquidity: bigint, lower: bigint, upper: bigint) =>
+  dividedUp(liquidity * (upper - lower), Q128);
+
 /** What Core takes for this liquidity. It rounds up, but never past the maxima. */
 function amountsFor(
   liquidity: bigint,
@@ -249,11 +259,11 @@ function amountsFor(
   return {
     amount0: smaller(
       maximum.amount0,
-      amount0Delta(within, upper, liquidity, true),
+      amount0For(liquidity, within, upper),
     ),
     amount1: smaller(
       maximum.amount1,
-      amount1Delta(lower, within, liquidity, true),
+      amount1For(liquidity, lower, within),
     ),
   };
 }
@@ -285,11 +295,11 @@ export function trimToRatio(
   return {
     amount0: smaller(
       available.amount0,
-      amount0Delta(sqrtPrice, upper, liquidity, true),
+      amount0For(liquidity, sqrtPrice, upper),
     ),
     amount1: smaller(
       available.amount1,
-      amount1Delta(lower, sqrtPrice, liquidity, true),
+      amount1For(liquidity, lower, sqrtPrice),
     ),
   };
 }

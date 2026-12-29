@@ -79,6 +79,8 @@ export interface QuoteIntent {
   amount: string;
   /** Comma-separated 0x source names its route must not use. */
   zeroXExcludedSources?: string;
+  /** Asks 0x for this, in parts per million, in place of `slippageBps`. */
+  zeroXSlippagePpm?: bigint;
 }
 
 export interface SwapPreparationIntent extends QuoteIntent {
@@ -537,10 +539,14 @@ export async function getQuotesWithPlans(
   };
 }
 
-/** The best indicative output, for sizing a swap before asking for calldata. */
+/**
+ * The best indicative output, for sizing a swap before asking for calldata.
+ * `check` can end the preparation by throwing.
+ */
 export async function indicativeSwap(
   env: Env,
   intent: QuoteIntent,
+  check: (candidate: QuoteCandidate) => void,
   fetcher: Fetcher = fetch,
 ) {
   const { candidates } = await collectQuotes(
@@ -548,6 +554,7 @@ export async function indicativeSwap(
     { ...intent, source: "all" },
     fetcher,
   );
+  candidates.forEach(check);
   return candidates.reduce((best, next) =>
     next.amountOut > best.amountOut ? next : best,
   );
@@ -1217,6 +1224,14 @@ async function quoteZeroXWithProtection(
   intent: QuoteSelectionIntent,
   fetcher: Fetcher,
 ): Promise<QuoteCandidate> {
+  if (intent.zeroXSlippagePpm !== undefined) {
+    return quoteZeroX(
+      env,
+      { ...intent, slippageBps: undefined },
+      fetcher,
+      intent.zeroXSlippagePpm,
+    );
+  }
   if (intent.maxOutputLoss === undefined) return quoteZeroX(env, intent, fetcher);
   // First establish a fresh output basis. Neither this quote nor its calldata
   // is handed off when a positive budget was requested.

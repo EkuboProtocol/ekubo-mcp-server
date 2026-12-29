@@ -46,7 +46,9 @@ that would revert a one-sided deposit at an unchanged price.
 **With price checks.** Two calls right before the deposit, in the same atomic
 batch, revert unless the pool's price is within `[low, high]`. `minLiquidity` is
 the smallest nonzero liquidity the maxima give at `s`, `low` and `high`, so it
-never rejects a price within the tolerance that the amounts can fund. A single
+accepts the prices within the tolerance that the amounts can fund. Right at a price
+where they fund next to nothing, it can refuse a deposit that would be a small part of
+the expected one. A single
 token still needs the price on its side of the range.
 
 Each check is `quote(bytes)` on the Yul router, swapping one base unit with its

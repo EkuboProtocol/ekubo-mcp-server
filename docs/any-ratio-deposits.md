@@ -53,7 +53,7 @@ Both are required, have no server default and are never widened.
 
 | Argument | Bounds | Enforced by |
 | --- | --- | --- |
-| `swap_slippage_bps` | Swap output below its quote, to the base unit for Ekubo. 0x rounds its minimum down by less than one unit, which is refused below 100,000 units of output | The router's minimum output |
+| `swap_slippage_bps` | Swap output below its quote, to the base unit. 0x rounds its minimum down, so it is asked for about a unit less than the tolerance | The router's minimum output |
 | `deposit_slippage_bps` | Pool price away from the expected price when the deposit runs, up or down | On-chain price checks, see [LP deposit bounds](lp-deposit-bounds.md) |
 
 The interface starts both kinds of deposit at 1%, also in full-range pools. Take the
@@ -95,10 +95,13 @@ to enforce that minimum. Settlers are replaced every few weeks, so their address
 derived from 0x's deployer (`src/zero-x-settler.ts`), which no one else can deploy
 from. That does not show that 0x still uses it: only its registry's `ownerOf(2)` and
 `prev(2)` do, and the server reads no chain state, so 0x's API is trusted to name a
-current one. The actions inside are not checked; the Settler reverts if they miss the minimum. Also refused: a quote that sells less than was asked or
-may fill in part, an Ekubo quote on a chain without the router, and a token that 0x
-reports a transfer tax for. A refused quote is reported in
-`unavailable_sources` and the other provider is used.
+current one. The actions inside are not checked; the Settler reverts if they miss the
+minimum.
+
+Also refused: a quote that sells less than was asked or may fill in part, one whose
+minimum is not within `swap_slippage_bps`, and an Ekubo quote on a chain without the
+router. A refused quote is reported in `unavailable_sources` and the other provider is
+used.
 
 ## Not supported
 
@@ -112,4 +115,5 @@ reports a transfer tax for. A refused quote is reported in
   plan needs an atomic batch as well: sent one by one, its price checks protect
   nothing and anyone could take the native refund.
 - **Tokens that take a fee on transfer.** Less than the minimum arrives, so the
-  deposit reverts or draws on the sender's other balance of that token.
+  deposit reverts or draws on the sender's other balance of that token. The pair is
+  refused when 0x reports a transfer tax for either token.

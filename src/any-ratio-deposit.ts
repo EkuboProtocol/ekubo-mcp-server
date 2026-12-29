@@ -63,7 +63,7 @@ import {
 } from "./liquidity.js";
 import { decodePoolConfig, getPool, getPoolLiquidity } from "./pools.js";
 import { quoteJurisdiction } from "./token-restrictions.js";
-import type { EvmQuoterQuote } from "./yul-router.js";
+import { type EvmQuoterQuote, quoterNodeToHop } from "./yul-router.js";
 import { isSettler } from "./zero-x-settler.js";
 
 type Fetcher = typeof fetch;
@@ -140,8 +140,7 @@ const SETTLER_ABI = parseAbi([
  * and say what goes through each.
  */
 const ZERO_X_EKUBO_SOURCE = "Ekubo_V3";
-/** Below this output one base unit is worth more than 0.1 bps of it. */
-const NOTABLE_UNIT_OUTPUT = 100_000n;
+const TAXED_TOKEN = "transfer_tax_token";
 /** From here a price gap or move is worth telling the user about. */
 const NOTABLE_BPS = 100;
 /** Less accepted price movement than this and ordinary trading can revert it. */
@@ -319,6 +318,7 @@ async function firmSwap(
     const indicative = await indicativeSwap(
       env,
       swapIntent(input, pool, first),
+      assertNoTransferTax,
       fetcher,
     );
     const plan = resized(input, pool, first, {
@@ -335,13 +335,23 @@ async function firmSwap(
       ...swapIntent(input, pool, plan),
       sender: input.sender,
       slippageBps: input.swapSlippageBps,
+      zeroXSlippagePpm: zeroXSlippage(
+        input.swapSlippageBps,
+        (indicative.amountOut * plan.amount) /
+          (indicative.amountIn || 1n) || 1n,
+      ),
     };
     const { swaps, failures } = await executableSwaps(
       env,
       intent,
-      (swap) => assertSwapTerms(input, pool, plan, swap),
+      (swap) => {
+        assertNoTransferTax(swap.candidate);
+        assertSwapTerms(input, pool, plan, swap);
+      },
       fetcher,
     );
+    const taxed = failures.find(({ code }) => code === TAXED_TOKEN);
+    if (taxed) throw new ServiceError(TAXED_TOKEN, taxed.message);
     const best = swaps[0];
     if (best === undefined) {
       throw new ServiceError("quote_unavailable", "No usable quote", failures);
@@ -420,19 +430,26 @@ function reportedFailures(failures: CandidateFailure[]) {
   );
 }
 
-/**
- * Whether a minimum keeps the output within the tolerance. 0x rounds the exact
- * bound down to a base unit and takes nothing finer than a basis point. That is
- * accepted where a unit is next to nothing of the output.
- */
+/** Whether a minimum keeps the output within the tolerance, to the base unit. */
 function isWithinSwapTolerance(
-  { amountOut, source }: QuoteCandidate,
+  { amountOut }: QuoteCandidate,
   minimumAmountOut: bigint,
   slippageBps: number,
 ): boolean {
-  const kept = amountOut * BigInt(10_000 - slippageBps);
-  const isRounded = source === "0x" && amountOut >= NOTABLE_UNIT_OUTPUT;
-  return minimumAmountOut >= (kept + (isRounded ? 0n : 9_999n)) / 10_000n;
+  return (
+    minimumAmountOut <= amountOut &&
+    minimumAmountOut * 10_000n >= amountOut * BigInt(10_000 - slippageBps)
+  );
+}
+
+/**
+ * What to ask 0x for so that its minimum, which it rounds down, is not below
+ * the user's bound: about one base unit of the output less than the tolerance.
+ */
+function zeroXSlippage(slippageBps: number, amountOut: bigint): bigint {
+  const tolerance = BigInt(slippageBps) * 100n;
+  const unit = 1n + 1_100_000n / amountOut;
+  return tolerance > unit ? tolerance - unit : 0n;
 }
 
 /** Why a quote cannot fund a deposit, whatever its minimum. Null if it can. */
@@ -444,9 +461,7 @@ function unusableQuote(
   if (amountIn !== plan.amount) {
     return `sells ${amountIn} base units instead of the ${plan.amount} asked for`;
   }
-  if (source !== "ekubo") {
-    return hasTransferTax(raw) ? "is for a token that taxes transfers" : null;
-  }
+  if (source !== "ekubo") return null;
   // A call to an address without code succeeds and swaps nothing.
   if (!hasYulRouter(chainId)) return "needs a router this chain does not have";
   return allowsPartialFill(raw as EvmQuoterQuote)
@@ -456,20 +471,32 @@ function unusableQuote(
 
 function allowsPartialFill({ splits }: EvmQuoterQuote): boolean {
   return splits.some(({ route }) =>
-    route.some(({ swap, limit_orders: orders }) =>
-      Boolean(swap?.allow_partial ?? orders?.allow_partial),
-    ),
+    route.some((node) => {
+      const hop = quoterNodeToHop(node);
+      return "allowPartial" in hop && hop.allowPartial === true;
+    }),
   );
 }
 
-/** Less than the minimum would arrive, or less be sold, than 0x states. */
-function hasTransferTax(raw: unknown): boolean {
+/**
+ * Refuses the pair, not just the quote, when 0x reports a transfer tax: less
+ * than any provider's minimum would arrive, and the deposit would draw on other
+ * funds of the sender's.
+ */
+function assertNoTransferTax({ source, raw }: QuoteCandidate) {
+  if (source !== "0x") return;
   const { tokenMetadata } = raw as {
     tokenMetadata?: Record<string, Record<string, unknown> | null> | null;
   };
-  return Object.values(tokenMetadata ?? {}).some((taxes) =>
+  const isTaxed = Object.values(tokenMetadata ?? {}).some((taxes) =>
     Object.values(taxes ?? {}).some((bps) => Number(bps ?? 0) > 0),
   );
+  if (isTaxed) {
+    throw new ServiceError(
+      TAXED_TOKEN,
+      "0x reports that a token of this pool takes a tax on transfers. This tool cannot deposit such tokens, as less would arrive than the swap states. Nothing was prepared.",
+    );
+  }
 }
 
 /**
