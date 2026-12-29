@@ -28,6 +28,7 @@ import {
   depositBounds,
   PRICE_CHECK_ERRORS_ABI,
   priceCheckTransactions,
+  withoutUnusedToken,
 } from "./deposit-bounds.js";
 import { isRetiredLiquidityExtension } from "./retired-extensions.js";
 import { type Env, getTokens, ServiceError } from "./core.js";
@@ -739,16 +740,17 @@ export async function prepareLpPositionDeposit(
     sqrtPriceLower: toSqrtRatio(input.tickLower, "evm"),
     sqrtPriceUpper: toSqrtRatio(input.tickUpper, "evm"),
   };
+  const supplied = { amount0: maxAmount0, amount1: maxAmount1 };
   const bounds = depositBounds({
-    maximum: { amount0: maxAmount0, amount1: maxAmount1 },
+    maximum: withoutUnusedToken(supplied, range),
     range,
     toleranceBps: input.slippageBps,
     checksPrice: canCheckPoolPrice(input.chainId, pool.pool_key.config),
   });
-  if (bounds === null || bounds.expectedLiquidity > MAX_U128) {
+  if (bounds === null) {
     throw new ServiceError(
       "invalid_liquidity",
-      "The supplied amounts and range do not produce positive uint128 liquidity within slippage_bps of the indexed price",
+      "The supplied amounts and range do not produce positive int128 liquidity within slippage_bps of the indexed price",
     );
   }
 
@@ -848,8 +850,10 @@ export async function prepareLpPositionDeposit(
     liquidity_protection: {
       expected_liquidity_at_indexed_price: bounds.expectedLiquidity.toString(),
       slippage_bps: input.slippageBps,
+      maximum_amount0: bounds.maximum.amount0.toString(),
+      maximum_amount1: bounds.maximum.amount1.toString(),
       ...depositProtection(bounds),
-      note: `${depositProtectionNote(bounds)} Wallet simulation against current chain state is mandatory because the indexed price snapshot may be up to 180 seconds old.`,
+      note: `${depositProtectionNote(bounds)} maximum_amount0 and maximum_amount1 are the most this plan can take; whatever of max_amount0 and max_amount1 the range cannot use may be left out. Wallet simulation against current chain state is mandatory because the indexed price snapshot may be up to 180 seconds old.`,
     },
     onchain_validation: {
       owner: ownerValidation,

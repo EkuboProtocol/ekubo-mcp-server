@@ -219,6 +219,8 @@ async function failure(args: Json) {
 const keyFor = (token0: string, token1: string, extension = NATIVE) =>
   derivePoolId({ token0, token1, extension, fee: "0", tickSpacing: 1_000 });
 const TARGET = keyFor(NATIVE, USDC);
+// The Fynd extension takes signed swaps only, so a plan cannot check its price.
+const SIGNED = keyFor(NATIVE, USDC, "0x550CFe1292d0D9c0d28f232b3F42Edb4439B1D09");
 const ELSEWHERE = derivePoolId({ token0: NATIVE, token1: USDC, extension: NATIVE, fee: "0", tickSpacing: 2_000 });
 
 interface World {
@@ -441,9 +443,7 @@ describe("any-ratio deposit through MCP", () => {
   });
 
   it("bounds a deposit exactly as prepare_lp_position_deposit does", async () => {
-    // The Fynd extension takes signed swaps only, so its price cannot be checked.
-    const signed = keyFor(NATIVE, USDC, "0x550CFe1292d0D9c0d28f232b3F42Edb4439B1D09");
-    for (const [pool, isChecked] of [[TARGET, true], [signed, false]] as const) {
+    for (const [pool, isChecked] of [[TARGET, true], [SIGNED, false]] as const) {
       for (const mode of [{}, { mode: "add_liquidity", token_id: "42" }]) {
         const { spy } = mockWorld({ pool });
         const shared = { ...args, ...mode, pool_id: pool.pool_id, tick_lower: -290_000, tick_upper: 50_000 };
@@ -468,6 +468,66 @@ describe("any-ratio deposit through MCP", () => {
         expect(room.up).toBeCloseTo(100, 0);
         if (isChecked) expect(room.down).toBeCloseTo(-99, 0);
         else expect(room.down).toBeGreaterThan(-30);
+        spy.mockRestore();
+      }
+    }
+  });
+
+  // The deposit's maxima are in the calldata, so what a swap delivers above its
+  // minimum cannot widen what an unchecked pool accepts. That is why the tool
+  // does not refuse these pools.
+  it("keeps an unchecked deposit within its tolerance whatever the swap delivers", async () => {
+    for (const [tick_lower, tick_upper] of [[-88_722_000, 88_722_000], [-290_000, 50_000], [-100_000, 100_000]] as const) {
+      for (const amounts of [{ amount0: E18, amount1: 0n }, { amount0: 0n, amount1: E18 }, { amount0: E18, amount1: 9n * E18 }]) {
+        const { spy } = mockWorld({ pool: SIGNED, route: "elsewhere" });
+        // A minimum far below the quote leaves the largest surplus.
+        const { value, plan } = await success({ ...args, pool_id: SIGNED.pool_id, tick_lower, tick_upper, swap_slippage_bps: 5_000, amount0: amounts.amount0.toString(), amount1: amounts.amount1.toString() });
+        const { swap, deposit } = value.terms;
+        expect(deposit.price_check).toBeNull();
+        const { max0, max1, minimum, value: native } = depositArgs(plan);
+        // What is sent, approved and used for the minimum is one set of amounts.
+        expect([max0.toString(), max1.toString()]).toEqual([deposit.maximum_amount0, deposit.maximum_amount1]);
+        expect(native).toBe(max0);
+        const approved = plan.ordered_steps.filter((step: Json) => step.transaction.to === getAddress(USDC))
+          .map((step: Json) => decodeFunctionData({ abi: erc20Abi, data: step.transaction.data }).args as unknown as [string, bigint])
+          .filter(([spender, amount]: [string, bigint]) => spender !== YUL_ROUTER_ADDRESS && spender !== HOLDER && amount > 0n);
+        expect(approved.map(([, amount]: [string, bigint]) => amount)).toEqual([max1]);
+        const guaranteed = amountsAfterSwap(amounts, { sellToken0: swap.sell_token === NATIVE, sold: BigInt(swap.amount_sold), bought: BigInt(swap.minimum_received) });
+        expect(BigInt(swap.expected_received)).toBeGreaterThan((BigInt(swap.minimum_received) * 14n) / 10n);
+        const prices = range(0, tick_lower, tick_upper);
+        expect({ amount0: max0, amount1: max1 }).toEqual(trimToRatio(guaranteed, prices));
+        const accepts = (tick: number) => liquidityFor({ amount0: max0, amount1: max1 }, { ...prices, sqrtPrice: at(tick) }) >= minimum;
+        expect(accepts(0)).toBe(true);
+        for (const past of [9_960, 20_000, 49_000]) for (const tick of [past, -past]) expect(accepts(tick)).toBe(false);
+        spy.mockRestore();
+      }
+    }
+  });
+
+  it("never sends the token a one-sided range does not use", async () => {
+    // Below, exactly at the lower edge, exactly at the upper edge, and above.
+    for (const [tick_lower, tick_upper, used] of [[50_000, 90_000, 0], [0, 90_000, 0], [-90_000, 0, 1], [-90_000, -50_000, 1]] as const) {
+      for (const pool of [TARGET, SIGNED]) {
+        const { spy } = mockWorld({ pool, route: "elsewhere" });
+        const shared = { ...args, pool_id: pool.pool_id, tick_lower, tick_upper };
+        const { amount0: _0, amount1: _1, swap_slippage_bps: _s, deposit_slippage_bps: slippage_bps, ...rest } = shared;
+        const exact = await rpc("tools/call", { name: "prepare_lp_position_deposit", arguments: { ...rest, max_amount0: E18.toString(), max_amount1: E18.toString(), slippage_bps } });
+        expect(exact.isError, JSON.stringify(exact)).toBeUndefined();
+        const exactPlan = await (await fetchArtifact(content(exact).execution_plan_reference.url)).json() as Json;
+        const { liquidity_protection: protection, request } = content(exact);
+        expect([protection.maximum_amount0, protection.maximum_amount1][1 - used]).toBe("0");
+        expect(request.max_amount0).toBe(E18.toString());
+        // The second leaves too little of the unused token to be worth a swap.
+        const dust = used === 0 ? { amount0: E18.toString(), amount1: "3" } : { amount0: "3", amount1: E18.toString() };
+        const plans = [exactPlan, (await success({ ...shared, amount1: E18.toString() })).plan, (await success({ ...shared, ...dust })).plan];
+        for (const plan of plans) {
+          const encoded = depositArgs(plan);
+          expect([encoded.max0, encoded.max1][1 - used]).toBe(0n);
+          expect([encoded.max0, encoded.max1][used]).toBeGreaterThan(0n);
+          expect(encoded.value).toBe(encoded.max0);
+          expect(describeSteps(plan).includes("approve positions")).toBe(used === 1);
+          expect(describeSteps(plan).includes("refundNativeToken")).toBe(used === 0);
+        }
         spy.mockRestore();
       }
     }

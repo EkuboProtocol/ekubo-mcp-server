@@ -153,7 +153,7 @@ describe("LP position preparation", () => {
               stableswap_params: null,
             },
             state: {
-              sqrt_ratio: "2086582449616150103124962850664448",
+              sqrt_ratio: "14211280982760829342753259132026880",
               tick: -20_167_000,
               liquidity: "1000000000000",
             },
@@ -681,7 +681,7 @@ describe("LP position preparation", () => {
               stableswap_params: null,
             },
             state: {
-              sqrt_ratio: "2086582449616150103124962850664448",
+              sqrt_ratio: "14211280982760829342753259132026880",
               tick: -20_167_000,
               liquidity: "1000000000000",
             },

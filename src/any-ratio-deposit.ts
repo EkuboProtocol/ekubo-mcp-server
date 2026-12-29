@@ -184,7 +184,7 @@ export async function prepareAnyRatioDeposit(
   if (terms === null) {
     throw new ServiceError(
       "invalid_liquidity",
-      "These amounts give no liquidity in this range within deposit_slippage_bps. Use larger amounts or a different range.",
+      "These amounts give no liquidity in this range within deposit_slippage_bps, or more than a pool can hold. Use other amounts or a different range.",
     );
   }
   const tokens = await getTokens(

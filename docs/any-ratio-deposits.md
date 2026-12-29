@@ -43,6 +43,8 @@ tolerances, calls paid quote providers, and must not be run step by step.
 
 There are never more than two quote rounds. What the second does not balance
 exactly is left with the sender and reported in `terms.expected_left_with_sender`.
+For a range on one side of the price, leftovers of the token it does not use are
+never sent to the deposit.
 
 ## The two bounds
 
@@ -52,6 +54,9 @@ Both are required, have no server default and are never widened.
 | --- | --- | --- |
 | `swap_slippage_bps` | Swap output below its quote | The router's minimum output |
 | `deposit_slippage_bps` | Pool price away from the expected price when the deposit runs, up or down | On-chain price checks, see [LP deposit bounds](lp-deposit-bounds.md) |
+
+The interface starts both kinds of deposit at 1%, also in full-range pools. Take the
+user's own number all the same.
 
 The deposit bound is the one `prepare_lp_position_deposit` uses: the same inputs
 give the same calls. It assumes the expected pool price is the market's;

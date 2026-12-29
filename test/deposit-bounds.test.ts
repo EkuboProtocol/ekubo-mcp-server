@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { fixedSqrtRatioToFloat, toSqrtRatio } from "@ekubo/sdk";
 import { liquidityFor, type RangePrices } from "../src/any-ratio-math.js";
-import { canCheckPoolPrice, type DepositBounds, depositBounds, priceCheckTransactions } from "../src/deposit-bounds.js";
+import { canCheckPoolPrice, type DepositBounds, depositBounds, priceCheckTransactions, trimToRatio, withoutUnusedToken } from "../src/deposit-bounds.js";
 import vectors from "./fixtures/deposit-bounds.vectors.json";
 
 const at = (tick: number) => toSqrtRatio(tick, "evm");
@@ -68,6 +68,57 @@ describe("deposit bounds", () => {
             expect(bounds.worstCaseLossBps).toBeLessThanOrEqual(toleranceBps);
           }
         }
+      }
+    }
+  });
+
+  // The three below hold the fallback to what a deposit can really give.
+  it("never asks for more liquidity than out-of-proportion amounts give", () => {
+    const E18 = 10n ** 18n;
+    for (const [lower, upper] of [[-88_722_000, 88_722_000], [-100_000, 100_000], [-290_000, 50_000], [-5_000, 2_000]] as const) {
+      const range = { sqrtPrice: at(0), sqrtPriceLower: at(lower), sqrtPriceUpper: at(upper) };
+      for (const [amount0, amount1] of [[E18, 1_000n * E18], [1_000n * E18, E18], [E18, E18]] as const) {
+        for (const toleranceBps of [1, 100, 5_000]) {
+          const bounds = depositBounds({ maximum: { amount0, amount1 }, range, toleranceBps, checksPrice: false })!;
+          expect(bounds.minimumLiquidity).toBeLessThanOrEqual(liquidityFor(bounds.maximum, range));
+          expect(goesThrough(bounds, range, range.sqrtPrice)).toBe(true);
+          expect(bounds.maximum).toEqual(trimToRatio({ amount0, amount1 }, range));
+          // An excess of either token does not change what is accepted.
+          for (const edge of [bounds.acceptedMoveBps.down, bounds.acceptedMoveBps.up]) {
+            expect(Math.abs(edge ?? 0)).toBeLessThanOrEqual(toleranceBps + 0.01);
+          }
+        }
+      }
+    }
+  });
+
+  it("would accept a price past the tolerance if the excess were sent", () => {
+    // Why the maxima in the calldata must be the trimmed ones.
+    const range = { sqrtPrice: at(0), sqrtPriceLower: at(-290_000), sqrtPriceUpper: at(50_000) };
+    const supplied = { amount0: 10n ** 19n, amount1: 5n * 10n ** 18n };
+    const bounds = depositBounds({ maximum: supplied, range, toleranceBps: 100, checksPrice: false })!;
+    const past = at(30_000);
+    expect(goesThrough(bounds, range, past)).toBe(false);
+    expect(goesThrough({ ...bounds, maximum: { ...supplied, amount1: supplied.amount1 * 2n } }, range, past)).toBe(true);
+  });
+
+  it("drops the token a one-sided range does not use, also at its edge", () => {
+    const both = { amount0: 7n, amount1: 9n };
+    const priced = (tick: number) => ({ sqrtPrice: at(tick), sqrtPriceLower: at(1_000), sqrtPriceUpper: at(2_000) });
+    for (const drop of [withoutUnusedToken, trimToRatio]) {
+      expect(drop(both, priced(0))).toEqual({ amount0: 7n, amount1: 0n });
+      expect(drop(both, priced(1_000))).toEqual({ amount0: 7n, amount1: 0n });
+      expect(drop(both, priced(2_000))).toEqual({ amount0: 0n, amount1: 9n });
+      expect(drop(both, priced(3_000))).toEqual({ amount0: 0n, amount1: 9n });
+    }
+    expect(withoutUnusedToken(both, priced(1_500))).toEqual(both);
+  });
+
+  it("refuses more than Core can hold instead of failing on it", () => {
+    const range = { sqrtPrice: at(0), sqrtPriceLower: at(1_000), sqrtPriceUpper: at(2_000) };
+    for (const checksPrice of [true, false]) {
+      for (const amount0 of [1n << 126n, (1n << 128n) - 1n]) {
+        expect(depositBounds({ maximum: { amount0, amount1: 0n }, range, toleranceBps: 100, checksPrice })).toBeNull();
       }
     }
   });

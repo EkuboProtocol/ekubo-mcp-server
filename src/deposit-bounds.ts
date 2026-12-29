@@ -102,7 +102,8 @@ export interface DepositBounds {
  * accepts more than the tolerance either, but it accepts less on one side, and
  * very little of it near the end of a range.
  *
- * Null when the amounts are too small to give any liquidity.
+ * Null when the amounts are too small to give any liquidity, or more than Core
+ * can hold.
  */
 export function depositBounds(input: {
   maximum: PairAmounts;
@@ -111,6 +112,7 @@ export function depositBounds(input: {
   checksPrice: boolean;
 }): DepositBounds | null {
   const { range, checksPrice } = input;
+  if (!isRepresentable(input.maximum, range)) return null;
   const edges = toleranceEdges(range.sqrtPrice, input.toleranceBps);
   const maximum = checksPrice
     ? input.maximum
@@ -145,6 +147,17 @@ export function depositBounds(input: {
       lossBps(range, accepted.high ?? upper),
     ),
   };
+}
+
+/** What Core counts a change in liquidity, or in either token, with. */
+const MAX_DELTA = (1n << 127n) - 1n;
+
+function isRepresentable(maximum: PairAmounts, range: RangePrices): boolean {
+  return [
+    maximum.amount0,
+    maximum.amount1,
+    liquidityFor(maximum, range),
+  ].every((value) => value <= MAX_DELTA);
 }
 
 /** P/(1+t) and P*(1+t) as the square roots Core can hold. */
@@ -238,14 +251,29 @@ function amountsFor(liquidity: bigint, range: RangePrices): PairAmounts {
   };
 }
 
+/**
+ * Drops the token a range does not use at its price, also exactly at its edge.
+ * If it were sent, the deposit could go through once the price is in the range.
+ */
+export function withoutUnusedToken(
+  available: PairAmounts,
+  { sqrtPrice, sqrtPriceLower, sqrtPriceUpper }: RangePrices,
+): PairAmounts {
+  return {
+    amount0: sqrtPrice >= sqrtPriceUpper ? 0n : available.amount0,
+    amount1: sqrtPrice <= sqrtPriceLower ? 0n : available.amount1,
+  };
+}
+
 /** Drops the part of one side the range cannot take at its price. */
 export function trimToRatio(
   available: PairAmounts,
   range: RangePrices,
 ): PairAmounts {
   const { sqrtPrice, sqrtPriceLower: lower, sqrtPriceUpper: upper } = range;
-  if (sqrtPrice <= lower) return { amount0: available.amount0, amount1: 0n };
-  if (sqrtPrice >= upper) return { amount0: 0n, amount1: available.amount1 };
+  if (sqrtPrice <= lower || sqrtPrice >= upper) {
+    return withoutUnusedToken(available, range);
+  }
   const liquidity = liquidityFor(available, range);
   return {
     amount0: smaller(
