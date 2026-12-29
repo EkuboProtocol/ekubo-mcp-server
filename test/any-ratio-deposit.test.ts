@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, setSystemTime, spyOn } from "bun:test";
-import { toSqrtRatio } from "@ekubo/sdk";
+import { EVM_MAX_SQRT_RATIO, toSqrtRatio } from "@ekubo/sdk";
 import { decodeFunctionData, encodeAbiParameters, encodeFunctionData, erc20Abi, getAddress, keccak256, parseAbi, stringToHex, toFunctionSelector } from "viem";
 import {
   amountsAfterSwap,
@@ -14,6 +14,7 @@ import {
 } from "../src/any-ratio-math.js";
 import { ARTIFACT_TTL_SECONDS } from "../src/artifact-store.js";
 import { depositBounds, trimToRatio } from "../src/deposit-bounds.js";
+import { POSITIONS_V3_ADDRESSES } from "../src/contracts.js";
 import worker from "../src/index.js";
 import { POSITIONS_DEPOSIT_ABI } from "../src/liquidity.js";
 import { derivePoolId } from "../src/pools.js";
@@ -277,6 +278,8 @@ interface World {
   /** Replaces parts of the only split of Ekubo's route. */
   ekuboSplit?: Json;
   tokens?: () => Response;
+  /** The answer about the pool's liquidity by tick. */
+  liquidity?: () => Response;
 }
 
 const STATE = { sqrt_ratio: at(0).toString(), tick: 0, liquidity: (1_000n * E18).toString() };
@@ -292,6 +295,7 @@ function mockWorld(world: World = {}) {
     "api.test": (url) => {
       if (url.pathname.startsWith("/tokens/batch")) return world.tokens?.() ?? Response.json([]);
       if (url.pathname.endsWith("/liquidity")) {
+        if (world.liquidity) return world.liquidity();
         return Response.json({ data: [
           { tick: -(world.poolEnd ?? 900_000), net_liquidity_delta_diff: STATE.liquidity },
           { tick: world.poolEnd ?? 900_000, net_liquidity_delta_diff: `-${STATE.liquidity}` },
@@ -717,11 +721,87 @@ describe("any-ratio deposit through MCP", () => {
     }
   });
 
+  it("goes on without the pool's liquidity by tick, and says the move is unknown", async () => {
+    const row = (tick: unknown, net_liquidity_delta_diff: unknown) => () => Response.json({ data: [{ tick, net_liquidity_delta_diff }] });
+    for (const liquidity of [TIMEOUT, () => Response.json({}), () => Response.json({ data: [null] }), row(0, "x"), row(0, undefined), row(null, "1"), row(88_722_836, "1"), row(0.5, "1")]) {
+      for (const world of [{}, { ekubo: 990_000 }]) {
+        const { spy } = mockWorld({ ...world, liquidity });
+        const { swap, warnings } = (await success(args)).value.terms;
+        expect(swap.source).toBe(world.ekubo ? "0x" : "ekubo");
+        if (swap.source === "ekubo") expect(warnings.join(" ")).toContain("how far that moves its price is not known");
+        spy.mockRestore();
+      }
+    }
+  });
+
+  it("adds to a position through the manager that minted it, in both tools", async () => {
+    // Base has two.
+    const [first, second] = POSITIONS_V3_ADDRESSES;
+    const { chain_id, sender, core_address, pool_id, tick_lower, tick_upper } = args;
+    const shared = { chain_id, sender, core_address, pool_id, tick_lower, tick_upper, mode: "add_liquidity", token_id: "42" };
+    const tools = [
+      [TOOL, { amount0: E18.toString(), amount1: "0", swap_slippage_bps: 50, deposit_slippage_bps: 100 }],
+      ["prepare_lp_position_deposit", { max_amount0: E18.toString(), max_amount1: E18.toString(), slippage_bps: 100 }],
+    ] as const;
+    for (const [name, amounts] of tools) {
+      const prepare = async (extra: Json) => content(await rpc("tools/call", { name, arguments: { ...shared, ...amounts, ...extra } }));
+      for (const [extra, manager, other] of [[{}, first, second], [{ positions_address: first }, first, second], [{ positions_address: second }, second, first]] as const) {
+        const { spy } = mockWorld();
+        const value = await prepare(extra);
+        expect(value.positions_manager.address).toBe(manager);
+        const plan = await (await fetchArtifact(value.execution_plan_reference.url)).text();
+        // The deposit, the refund, the approval and its cleanup.
+        expect(plan).toContain(manager);
+        expect(plan.toLowerCase()).toContain(manager.slice(2).toLowerCase().padStart(64, "0"));
+        expect(plan.toLowerCase()).not.toContain(other.slice(2).toLowerCase());
+        const reads = await (await fetchArtifact(value.onchain_validation.owner.read_calls_reference?.url ?? value.onchain_validation.owner.read_calls.url)).text();
+        expect(reads).toContain(manager);
+        const template = value.atomicity?.separate_swap.steps[1].arguments_template;
+        if (template) expect(template.positions_address).toBe(manager);
+        spy.mockRestore();
+      }
+      const { spy } = mockWorld();
+      expect((await prepare({ positions_address: OTHER })).error.code).toBe("unsupported_positions_manager");
+      expect((await prepare({ positions_address: second, mode: "mint_new", token_id: undefined })).error.code).toBe("invalid_mode");
+      expect(spy).not.toHaveBeenCalled();
+      spy.mockRestore();
+    }
+  });
+
+  it("trims out-of-proportion amounts for an unchecked pool in the existing tool", async () => {
+    const { chain_id, sender, core_address, mode } = args;
+    for (const [tick_lower, tick_upper] of [[-88_722_000, 88_722_000], [-290_000, 50_000], [-100_000, 100_000]] as const) {
+      for (const supplied of [{ amount0: E18, amount1: 1_000n * E18 }, { amount0: 1_000n * E18, amount1: E18 }]) {
+        const { spy } = mockWorld({ pool: SIGNED });
+        const value = content(await rpc("tools/call", { name: "prepare_lp_position_deposit", arguments: {
+          chain_id, sender, core_address, mode, pool_id: SIGNED.pool_id, tick_lower, tick_upper, max_amount0: supplied.amount0.toString(), max_amount1: supplied.amount1.toString(), slippage_bps: 100,
+        } }));
+        expect(value.liquidity_protection.price_check).toBeNull();
+        const plan = await (await fetchArtifact(value.execution_plan_reference.url)).json() as Json;
+        const { max0, max1, minimum, value: native } = depositArgs(plan);
+        const prices = range(0, tick_lower, tick_upper);
+        const sent = { amount0: max0, amount1: max1 };
+        expect(sent).toEqual(trimToRatio(supplied, prices));
+        expect(native).toBe(max0);
+        const [approval] = plan.ordered_steps.filter((step: Json) => step.transaction.to === getAddress(USDC))
+          .map((step: Json) => decodeFunctionData({ abi: erc20Abi, data: step.transaction.data }).args![1]);
+        expect(approval).toBe(max1);
+        const accepts = (amounts: typeof sent, tick: number) => liquidityFor(amounts, { ...prices, sqrtPrice: at(tick) }) >= minimum;
+        expect(accepts(sent, 0)).toBe(true);
+        for (const past of [9_960, -9_960, 20_000, -20_000]) expect(accepts(sent, past)).toBe(false);
+        // Had the excess been sent too, a price past the tolerance would do.
+        expect([9_960, -9_960].some((past) => accepts(supplied, past))).toBe(true);
+        spy.mockRestore();
+      }
+    }
+  });
+
   it("takes only an explicit answer for a lack of liquidity", async () => {
     for (const [body, code, isRetryable] of [
       [{ liquidityAvailable: false }, "insufficient_liquidity", false],
       [{}, "invalid_upstream_response", true],
       [{ liquidityAvailable: "false" }, "invalid_upstream_response", true],
+      [null, "invalid_upstream_response", true],
     ] as const) {
       const { spy } = mockWorld({ ekubo: NO_ROUTE, zeroX: () => Response.json(body) });
       const { error } = content(await failure(args));
@@ -733,13 +813,18 @@ describe("any-ratio deposit through MCP", () => {
     }
   });
 
-  it("refuses an indexed price of zero and an oversized pool ID in the existing tool too", async () => {
+  it("refuses an impossible indexed price and an oversized pool ID in the existing tool too", async () => {
     const { chain_id, sender, core_address, mode, pool_id, tick_lower, tick_upper } = args;
     const exact = async (extra: Json) => content(await rpc("tools/call", { name: "prepare_lp_position_deposit", arguments: {
       chain_id, sender, core_address, mode, pool_id, tick_lower, tick_upper, max_amount0: "1000", max_amount1: "1000", slippage_bps: 100, ...extra,
     } })).error;
-    mockWorld({ state: { ...STATE, sqrt_ratio: "0" } });
-    expect(await exact({})).toMatchObject({ code: "invalid_upstream_response" });
+    // Core's lowest and highest price are allowed, one unit past them is not.
+    for (const sqrt_ratio of ["0", "1", "18447191164202170523", (EVM_MAX_SQRT_RATIO + 1n).toString()]) {
+      const { spy } = mockWorld({ state: { ...STATE, sqrt_ratio } });
+      expect(await exact({})).toMatchObject({ code: "invalid_upstream_response" });
+      expect(content(await failure(args)).error).toMatchObject({ code: "invalid_upstream_response" });
+      spy.mockRestore();
+    }
     const oversized = (1n << 256n).toString();
     expect(await exact({ pool_id: oversized })).toMatchObject({ code: "invalid_input", message: "pool_id exceeds uint256" });
     expect(content(await failure({ ...args, pool_id: oversized })).error).toMatchObject({ code: "invalid_input", message: "pool_id exceeds uint256" });
@@ -1012,6 +1097,8 @@ describe("any-ratio deposit through MCP", () => {
       [{ state: null }, {}, "uninitialized_pool"],
       [{ state: { ...STATE, sqrt_ratio: "0" } }, {}, "invalid_upstream_response"],
       [{ state: { ...STATE, liquidity: undefined } }, {}, "invalid_upstream_response"],
+      [{ state: { ...STATE, tick: null } }, {}, "invalid_upstream_response"],
+      [{ state: { ...STATE, tick: 88_722_837 } }, {}, "invalid_upstream_response"],
       [{}, { tick_lower: -100_001 }, "invalid_bounds"],
       [{ pool: mevCapture }, { chain_id: "1", pool_id: mevCapture.pool_id }, "retired_extension"],
     ] as const) {

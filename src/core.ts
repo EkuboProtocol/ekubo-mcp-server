@@ -1214,6 +1214,12 @@ async function quoteZeroX(
   }).catch((error: unknown) => {
     throw zeroXInputError(error) ?? error;
   });
+  if (typeof quote !== "object" || quote === null) {
+    throw new ServiceError(
+      "invalid_upstream_response",
+      "0x did not return a quote",
+    );
+  }
   // Before anything else about the quote: the tax is the token's.
   if (intent.fundsDeposit) assertNoTransferTax(quote);
   if (quote.liquidityAvailable !== true) {

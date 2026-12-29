@@ -132,8 +132,13 @@ export function positionsV3Address(chainId: string): Address {
  * address without code succeeds and loses them.
  */
 export function hasPositionsV3(chainId: string): boolean {
+  return deployedPositionsV3(chainId).length > 0;
+}
+
+/** Every v3 Positions manager the catalog has on this chain; some have two. */
+export function deployedPositionsV3(chainId: string): Address[] {
   const deployed = catalog.chains[chainId] ?? {};
-  return POSITIONS_V3_ADDRESSES.some((address) =>
+  return POSITIONS_V3_ADDRESSES.filter((address) =>
     Object.hasOwn(deployed, address),
   );
 }

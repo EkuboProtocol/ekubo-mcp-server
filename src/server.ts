@@ -517,6 +517,10 @@ export const getPositionPoolCandidatesSchema = z.object({
   pool_type: z.enum(["concentrated", "stableswap"]).optional(),
 });
 
+const positionManager = address
+  .optional()
+  .describe("add_liquidity only: the position's manager");
+
 export const prepareLpPositionDepositSchema = z
   .object({
     chain_id: chainId,
@@ -544,6 +548,7 @@ export const prepareLpPositionDepositSchema = z
       .describe(
         "add_liquidity only",
       ),
+    positions_address: positionManager,
     tick_lower: z.number().int().min(-88_722_835).max(88_722_835),
     tick_upper: z.number().int().min(-88_722_835).max(88_722_835),
     initial_tick: z
@@ -595,6 +600,7 @@ export const prepareAnyRatioDepositSchema = z
     pool_id: uintLikeString.describe("Initialized v3 pool"),
     mode: z.enum(["mint_new", "add_liquidity"]).default("mint_new"),
     token_id: uintLikeString.optional().describe("add_liquidity only"),
+    positions_address: positionManager,
     tick_lower: z.number().int().min(-88_722_835).max(88_722_835),
     tick_upper: z.number().int().min(-88_722_835).max(88_722_835),
     amount0: uintString.describe("token0 base units to use; may be 0"),
@@ -2676,6 +2682,7 @@ export function createEkuboServer(
           poolInitialized: input.pool_initialized,
           mode: input.mode,
           tokenId: input.token_id,
+          positionsAddress: input.positions_address,
           tickLower: input.tick_lower,
           tickUpper: input.tick_upper,
           initialTick: input.initial_tick,
@@ -2697,6 +2704,7 @@ export function createEkuboServer(
         poolId: input.pool_id,
         mode: input.mode,
         tokenId: input.token_id,
+        positionsAddress: input.positions_address,
         tickLower: input.tick_lower,
         tickUpper: input.tick_upper,
         amount0: input.amount0,

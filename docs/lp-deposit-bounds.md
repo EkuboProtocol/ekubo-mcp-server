@@ -100,6 +100,10 @@ deposit's reach. (The interface refuses this on Starknet, where the positions
 contract deposits whatever arrived. This server prepares no Starknet deposits.)
 
 Neither tool prepares a deposit on a chain where Positions is not known to be deployed.
+Some chains have two v3 Positions managers. A position can only be added to through the
+one that minted it, so pass its `positions_address` with `add_liquidity`. Without it the
+plan goes to the manager new positions are minted through, and the owner check fails for
+a position of the other one.
 
 ## Worst-case loss
 

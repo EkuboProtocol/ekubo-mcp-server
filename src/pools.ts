@@ -470,7 +470,7 @@ async function fetchVerifiedPoolKey(
     ),
     fetcher,
   );
-  if (!isRecord(response.pool_key)) {
+  if (!isRecord(response) || !isRecord(response.pool_key)) {
     throw new ServiceError(
       "invalid_upstream_response",
       "Pool key response is missing pool_key",

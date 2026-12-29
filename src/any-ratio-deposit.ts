@@ -1,4 +1,4 @@
-import { toSqrtRatio } from "@ekubo/sdk";
+import { EVM_MAX_TICK, EVM_MIN_TICK, toSqrtRatio } from "@ekubo/sdk";
 import {
   type Address,
   decodeFunctionData,
@@ -22,7 +22,7 @@ import {
   sqrtPriceAfterInputs,
   swapPrice,
 } from "./any-ratio-math.js";
-import { canUseYulRouter, positionsV3Address } from "./contracts.js";
+import { canUseYulRouter } from "./contracts.js";
 import {
   canCheckPoolPrice,
   type DepositBounds,
@@ -50,7 +50,8 @@ import {
 import {
   assertLiquidityExtensionActive,
   assertPoolBounds,
-  assertPositionsDeployed,
+  depositManager,
+  indexedSqrtPrice,
   DEPOSIT_FAILURE_POLICY,
   depositProtection,
   depositProtectionNote,
@@ -76,6 +77,7 @@ export interface AnyRatioDepositInput {
   poolId: string;
   mode: "mint_new" | "add_liquidity";
   tokenId?: string;
+  positionsAddress?: string;
   tickLower: number;
   tickUpper: number;
   amount0: string;
@@ -90,6 +92,7 @@ interface Validated {
   coreAddress: Address;
   mode: AnyRatioDepositInput["mode"];
   tokenId: bigint | undefined;
+  positionsAddress: Address;
   tickLower: number;
   tickUpper: number;
   amounts: PairAmounts;
@@ -210,7 +213,7 @@ function validateInput(input: AnyRatioDepositInput): Validated {
       "core_address must be the v3 Core returned by get_position_pool_candidates",
     );
   }
-  assertPositionsDeployed(input.chainId);
+  const positionsAddress = depositManager(input);
   validateBounds(input.tickLower, input.tickUpper);
   const amounts = {
     amount0: uint128(input.amount0, "amount0"),
@@ -232,6 +235,7 @@ function validateInput(input: AnyRatioDepositInput): Validated {
     chainId: input.chainId,
     sender: normalizeAddress(input.sender),
     coreAddress,
+    positionsAddress,
     mode: input.mode,
     tokenId:
       input.tokenId === undefined
@@ -266,19 +270,13 @@ async function targetPool(
     );
   }
   const { sqrt_ratio: sqrtRatio, tick, liquidity } = pool.pool_state;
-  const sqrtPrice = indexedInteger(sqrtRatio, "sqrt_ratio");
-  if (sqrtPrice === 0n) {
-    throw new ServiceError(
-      "invalid_upstream_response",
-      "Indexed pool state has a zero sqrt_ratio",
-    );
-  }
+  const sqrtPrice = indexedSqrtPrice(sqrtRatio);
   return {
     poolId: pool.pool_id,
     poolKey: pool.pool_key,
     decodedConfig,
     sqrtPrice,
-    tick: Number(tick),
+    tick: indexedTick(tick),
     liquidity: indexedInteger(liquidity, "liquidity"),
     range: {
       sqrtPrice,
@@ -573,7 +571,7 @@ function poolEffectReader(
   pool: TargetPool,
   fetcher: Fetcher,
 ) {
-  let ticks: Promise<{ tick: number; delta: bigint }[]> | undefined;
+  let ticks: Promise<TickChange[] | null> | undefined;
   const unmoved = (usesPool: PoolEffect["usesPool"]): PoolEffect => ({
     usesPool,
     sqrtPrice: pool.sqrtPrice,
@@ -587,11 +585,13 @@ function poolEffectReader(
     if (inputs === null) return unmoved("yes");
     if (inputs.length === 0) return unmoved("no");
     ticks ??= poolTicks(env, input, pool, fetcher);
+    const known = await ticks;
+    if (known === null) return unmoved("yes");
     const snapshot = {
       sqrtPrice: pool.sqrtPrice,
       tick: pool.tick,
       liquidity: pool.liquidity,
-      ticks: await ticks,
+      ticks: known,
     };
     const priceAtShare = (part: bigint, whole: bigint) =>
       sqrtPriceAfterInputs(
@@ -608,6 +608,15 @@ function poolEffectReader(
   };
 }
 
+interface TickChange {
+  tick: number;
+  delta: bigint;
+}
+
+/**
+ * The pool's liquidity by tick. Null when it cannot be had: the move is then
+ * reported as unknown, and the price check still bounds the deposit.
+ */
 async function poolTicks(
   env: Env,
   input: Validated,
@@ -622,13 +631,43 @@ async function poolTicks(
       poolId: pool.poolId,
     },
     fetcher,
+  ).catch(() => ({ liquidity_deltas: [null] }));
+  const ticks = deltas.map(liquidityChange);
+  return ticks.every((entry) => entry !== null)
+    ? ticks.sort((a, b) => a.tick - b.tick)
+    : null;
+}
+
+function liquidityChange(entry: unknown): TickChange | null {
+  const { tick, net_liquidity_delta_diff: delta } = (entry ?? {}) as Record<
+    string,
+    unknown
+  >;
+  return isTick(tick) && /^-?[0-9]+$/.test(String(delta))
+    ? { tick: Number(tick), delta: BigInt(String(delta)) }
+    : null;
+}
+
+/**
+ * The API gives ticks as numbers; decimal strings are taken too. Core leaves a
+ * pool one tick below the lowest when a swap takes it to the lowest price.
+ */
+function isTick(value: unknown) {
+  return (
+    /^-?[0-9]+$/.test(String(value)) &&
+    Number(value) >= EVM_MIN_TICK - 1 &&
+    Number(value) <= EVM_MAX_TICK
   );
-  return (deltas as { tick: unknown; net_liquidity_delta_diff: unknown }[])
-    .map((entry) => ({
-      tick: Number(entry.tick),
-      delta: BigInt(String(entry.net_liquidity_delta_diff)),
-    }))
-    .sort((a, b) => a.tick - b.tick);
+}
+
+function indexedTick(value: unknown): number {
+  if (!isTick(value)) {
+    throw new ServiceError(
+      "invalid_upstream_response",
+      "Indexed pool state has no usable tick",
+    );
+  }
+  return Number(value);
 }
 
 /** 0x names the venues it fills from, not the pools. */
@@ -721,11 +760,12 @@ interface Prepared {
 
 function anyRatioResult(prepared: Prepared) {
   const { input, pool, swap, terms } = prepared;
-  const positionsAddress = positionsV3Address(input.chainId);
+  const { positionsAddress } = input;
   const steps: ExecutionPlanStepInput[] = [
     ...swapSteps(input.chainId, swap),
     ...positionsDepositSteps({
       chainId: input.chainId,
+      positionsAddress,
       tokenId: input.tokenId,
       poolKey: pool.poolKey,
       tickLower: input.tickLower,
@@ -784,6 +824,7 @@ function anyRatioResult(prepared: Prepared) {
     onchain_validation: {
       owner: positionOwnerValidation(
         input.chainId,
+        positionsAddress,
         input.sender,
         input.tokenId,
       ),
@@ -1084,7 +1125,10 @@ function atomicity(
             mode: input.mode,
             ...(input.tokenId === undefined
               ? {}
-              : { token_id: input.tokenId.toString() }),
+              : {
+                  token_id: input.tokenId.toString(),
+                  positions_address: input.positionsAddress,
+                }),
             tick_lower: input.tickLower,
             tick_upper: input.tickUpper,
             ...sequentialMaxima(input, swap, boughtSide),

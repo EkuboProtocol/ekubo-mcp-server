@@ -1,5 +1,7 @@
 import {
+  EVM_MAX_SQRT_RATIO,
   EVM_MAX_TICK,
+  EVM_MIN_SQRT_RATIO,
   EVM_MIN_TICK,
   fixedSqrtRatioToFloat,
   MAX_U128,
@@ -21,7 +23,11 @@ import {
   functionReadCall,
   readCallsBundle,
 } from "./abi-decode.js";
-import { hasPositionsV3, positionsV3Address } from "./contracts.js";
+import {
+  deployedPositionsV3,
+  hasPositionsV3,
+  positionsV3Address,
+} from "./contracts.js";
 import {
   canCheckPoolPrice,
   type DepositBounds,
@@ -431,6 +437,7 @@ export const DEPOSIT_FAILURE_POLICY: SimulationFailurePolicy = {
  */
 export function positionsDepositSteps(input: {
   chainId: string;
+  positionsAddress: Address;
   tokenId: bigint | undefined;
   poolKey: DepositPoolKey;
   tickLower: number;
@@ -438,9 +445,8 @@ export function positionsDepositSteps(input: {
   bounds: DepositBounds;
   initializeCall?: Hex | null;
 }): ExecutionPlanStepInput[] {
-  const { chainId, poolKey, bounds } = input;
+  const { chainId, positionsAddress, poolKey, bounds } = input;
   const { amount0, amount1 } = bounds.maximum;
-  const positionsAddress = positionsV3Address(chainId);
   const shared = [
     poolKey,
     input.tickLower,
@@ -543,6 +549,7 @@ export function depositProtectionNote({ checkedPrices }: DepositBounds) {
 /** The pending ownerOf read an add_liquidity plan is checked against. */
 export function positionOwnerValidation(
   chainId: string,
+  positionsAddress: Address,
   sender: Address,
   tokenId: bigint | undefined,
 ) {
@@ -556,7 +563,7 @@ export function positionOwnerValidation(
       calls: [
         functionReadCall({
           id: `ekubo-lp-owner-${tokenId}`,
-          to: positionsV3Address(chainId),
+          to: positionsAddress,
           data: encodeFunctionData({
             abi: OWNER_OF_ABI,
             functionName: "ownerOf",
@@ -578,6 +585,53 @@ export function assertPositionsDeployed(chainId: string) {
       `Ekubo's v3 Positions contract is not known to be deployed on chain ${chainId}, so nothing can be deposited there`,
     );
   }
+}
+
+/**
+ * The manager a deposit goes to. A chain can have two, and a position can only
+ * be added to through the one that minted it.
+ */
+export function depositManager(input: {
+  chainId: string;
+  mode: "mint_new" | "add_liquidity";
+  positionsAddress?: string;
+}): Address {
+  assertPositionsDeployed(input.chainId);
+  if (input.positionsAddress === undefined) {
+    return positionsV3Address(input.chainId);
+  }
+  if (input.mode === "mint_new") {
+    throw new ServiceError(
+      "invalid_mode",
+      "positions_address is for add_liquidity only; mint_new selects the manager",
+    );
+  }
+  const address = normalizeAddress(input.positionsAddress);
+  if (!deployedPositionsV3(input.chainId).includes(address)) {
+    throw new ServiceError(
+      "unsupported_positions_manager",
+      `positions_address is not a v3 Positions manager on chain ${input.chainId}, so this tool cannot add to its positions`,
+    );
+  }
+  return address;
+}
+
+/** The pool's indexed price, refused when Core could not hold it. */
+export function indexedSqrtPrice(value: unknown): bigint {
+  if (typeof value !== "string") {
+    throw new ServiceError(
+      "invalid_upstream_response",
+      "Indexed pool state has no exact sqrt_ratio",
+    );
+  }
+  const sqrtPrice = unsigned(value, "sqrt_ratio");
+  if (sqrtPrice < EVM_MIN_SQRT_RATIO || sqrtPrice > EVM_MAX_SQRT_RATIO) {
+    throw new ServiceError(
+      "invalid_upstream_response",
+      "Indexed pool state has a sqrt_ratio outside the EVM price range",
+    );
+  }
+  return sqrtPrice;
 }
 
 /** Core's `stableswapActiveLiquidityTickRange`, also for full-range pools. */
@@ -633,6 +687,7 @@ export async function prepareLpPositionDeposit(
     poolInitialized?: boolean;
     mode: "mint_new" | "add_liquidity";
     tokenId?: string;
+    positionsAddress?: string;
     tickLower: number;
     tickUpper: number;
     maxAmount0: string;
@@ -642,7 +697,7 @@ export async function prepareLpPositionDeposit(
   },
   fetcher: Fetcher = fetch,
 ) {
-  assertPositionsDeployed(input.chainId);
+  const positionsAddress = depositManager(input);
   const sender = normalizeAddress(input.sender);
   const coreAddress = normalizeAddress(input.coreAddress);
   if (coreAddress !== V3_CORE_ADDRESS) {
@@ -766,25 +821,12 @@ export async function prepareLpPositionDeposit(
       "An uninitialized pool requires an initial_tick within the EVM tick range",
     );
   }
-  const sqrtRatioValue = pool.pool_state?.sqrt_ratio;
-  if (isInitialized && typeof sqrtRatioValue !== "string") {
-    throw new ServiceError(
-      "invalid_upstream_response",
-      "Indexed pool state has no exact sqrt_ratio",
-    );
-  }
   const decodedConfig = decodePoolConfig(pool.pool_key.config);
   assertPoolBounds(decodedConfig, input.tickLower, input.tickUpper);
 
   const sqrtPrice = isInitialized
-    ? unsigned(sqrtRatioValue as string, "sqrt_ratio")
+    ? indexedSqrtPrice(pool.pool_state?.sqrt_ratio)
     : toSqrtRatio(input.initialTick as number, "evm");
-  if (sqrtPrice === 0n) {
-    throw new ServiceError(
-      "invalid_upstream_response",
-      "Indexed pool state has a zero sqrt_ratio",
-    );
-  }
   const range = {
     sqrtPrice,
     sqrtPriceLower: toSqrtRatio(input.tickLower, "evm"),
@@ -804,7 +846,6 @@ export async function prepareLpPositionDeposit(
     );
   }
 
-  const positionsAddress = positionsV3Address(input.chainId);
   const poolKey = pool.pool_key;
   const initializeCall = isInitialized
     ? null
@@ -815,6 +856,7 @@ export async function prepareLpPositionDeposit(
       });
   const steps = positionsDepositSteps({
     chainId: input.chainId,
+    positionsAddress,
     tokenId,
     poolKey,
     tickLower: input.tickLower,
@@ -834,6 +876,7 @@ export async function prepareLpPositionDeposit(
   );
   const ownerValidation = positionOwnerValidation(
     input.chainId,
+    positionsAddress,
     sender,
     tokenId,
   );
