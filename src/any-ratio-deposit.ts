@@ -140,7 +140,6 @@ const SETTLER_ABI = parseAbi([
  * and say what goes through each.
  */
 const ZERO_X_EKUBO_SOURCE = "Ekubo_V3";
-const TAXED_TOKEN = "transfer_tax_token";
 /** From here a price gap or move is worth telling the user about. */
 const NOTABLE_BPS = 100;
 /** Less accepted price movement than this and ordinary trading can revert it. */
@@ -318,7 +317,6 @@ async function firmSwap(
     const indicative = await indicativeSwap(
       env,
       swapIntent(input, pool, first),
-      assertNoTransferTax,
       fetcher,
     );
     const plan = resized(input, pool, first, {
@@ -344,14 +342,9 @@ async function firmSwap(
     const { swaps, failures } = await executableSwaps(
       env,
       intent,
-      (swap) => {
-        assertNoTransferTax(swap.candidate);
-        assertSwapTerms(input, pool, plan, swap);
-      },
+      (swap) => assertSwapTerms(input, pool, plan, swap),
       fetcher,
     );
-    const taxed = failures.find(({ code }) => code === TAXED_TOKEN);
-    if (taxed) throw new ServiceError(TAXED_TOKEN, taxed.message);
     const best = swaps[0];
     if (best === undefined) {
       throw new ServiceError("quote_unavailable", "No usable quote", failures);
@@ -371,6 +364,7 @@ function swapIntent(input: Validated, pool: TargetPool, swap: RatioSwap) {
     quoteType: "exact_input" as const,
     amount: swap.amount.toString(),
     zeroXExcludedSources: ZERO_X_EKUBO_SOURCE,
+    refusesTaxedTokens: true,
   };
 }
 
@@ -473,30 +467,9 @@ function allowsPartialFill({ splits }: EvmQuoterQuote): boolean {
   return splits.some(({ route }) =>
     route.some((node) => {
       const hop = quoterNodeToHop(node);
-      return "allowPartial" in hop && hop.allowPartial === true;
+      return "allowPartial" in hop && Boolean(hop.allowPartial);
     }),
   );
-}
-
-/**
- * Refuses the pair, not just the quote, when 0x reports a transfer tax: less
- * than any provider's minimum would arrive, and the deposit would draw on other
- * funds of the sender's.
- */
-function assertNoTransferTax({ source, raw }: QuoteCandidate) {
-  if (source !== "0x") return;
-  const { tokenMetadata } = raw as {
-    tokenMetadata?: Record<string, Record<string, unknown> | null> | null;
-  };
-  const isTaxed = Object.values(tokenMetadata ?? {}).some((taxes) =>
-    Object.values(taxes ?? {}).some((bps) => Number(bps ?? 0) > 0),
-  );
-  if (isTaxed) {
-    throw new ServiceError(
-      TAXED_TOKEN,
-      "0x reports that a token of this pool takes a tax on transfers. This tool cannot deposit such tokens, as less would arrive than the swap states. Nothing was prepared.",
-    );
-  }
 }
 
 /**
@@ -583,7 +556,7 @@ function zeroXTermsMatch(swap: {
     token === swap.tokenIn && amount === swap.amount,
     slippage.recipient === swap.sender,
     slippage.buyToken === buyToken,
-    slippage.minAmountOut >= swap.minimumAmountOut,
+    slippage.minAmountOut === swap.minimumAmountOut,
   ].every(Boolean);
 }
 
@@ -1041,7 +1014,7 @@ function atomicity(
     required: true,
     without_atomic_batch: {
       instruction:
-        "Never send this plan's steps one by one. Swap with step 1 and wait for its receipt, measure how much buy_token the sender's balance rose, then prepare step 2 with that measured amount and the unsold remainder, keeping native gas aside. Step 2's plan needs an atomic batch too: sent one by one, its price checks protect nothing and anyone could take the native refund. A wallet with no atomic batches cannot deposit safely; tell the user.",
+        "Never send this plan's steps one by one. Swap with step 1 and wait for its receipt, measure how much buy_token the sender's balance rose, then prepare step 2 with that measured amount and the unsold remainder, keeping native gas aside. 0x's minimum in step 1 can be under slippage_bps by less than one base unit. Step 2's plan needs an atomic batch too: sent one by one, its price checks protect nothing and anyone could take the native refund. A wallet with no atomic batches cannot deposit safely; tell the user.",
       steps: [
         {
           tool: "get_quotes_with_plans",

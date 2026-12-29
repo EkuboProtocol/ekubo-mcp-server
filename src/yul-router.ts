@@ -1162,7 +1162,15 @@ function swapAmountThreshold(input: {
   }
   return input.isExactOutput
     ? -divideRoundingUp(input.amountIn * (10_000n + input.bps), 10_000n)
-    : maxBigInt(1n, (input.amountOut * 10_000n) / (10_000n + input.bps));
+    : maxBigInt(
+        // What the tolerance keeps at least. The quotient below is above it
+        // except where rounding it down loses more than that margin.
+        maxBigInt(
+          1n,
+          divideRoundingUp(input.amountOut * (10_000n - input.bps), 10_000n),
+        ),
+        (input.amountOut * 10_000n) / (10_000n + input.bps),
+      );
 }
 
 function assertQuoterInt128(value: bigint, name: string) {

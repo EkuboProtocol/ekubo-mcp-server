@@ -408,7 +408,7 @@ export const DEPOSIT_FAILURE_POLICY: SimulationFailurePolicy = {
   execution_reverted: {
     action: "reprepare_plan",
     instruction:
-      "Decode the revert. SqrtRatioLimitWrongDirection or DepositFailedDueToSlippage means the pool price left the tolerance; the batch is atomic, so nothing was deposited. Prepare again with the same tolerance; only the user can widen it. For any other revert, check balances and ownership first.",
+      "Decode the revert. SqrtRatioLimitWrongDirection or DepositFailedDueToSlippage means the pool price left the tolerance, or moved where these amounts give less than minimum_liquidity; the batch is atomic, so nothing was deposited. Prepare again with the same tolerance; only the user can widen it. For any other revert, check balances and ownership first.",
   },
   simulation_setup_error: {
     action: "user_review",

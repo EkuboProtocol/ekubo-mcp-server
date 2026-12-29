@@ -1,6 +1,4 @@
 import {
-  amount0Delta,
-  amount1Delta,
   nextSqrtRatioFromAmount0,
   nextSqrtRatioFromAmount1,
   toSqrtRatio,
@@ -70,6 +68,18 @@ export function liquidityFor(amounts: PairAmounts, range: RangePrices): bigint {
   if (sqrtPrice >= upper) return for1(upper);
   return smaller(for0(sqrtPrice), for1(sqrtPrice));
 }
+
+const dividedUp = (value: bigint, by: bigint) => (value + by - 1n) / by;
+
+/**
+ * Core's `amount0Delta` and `amount1Delta`, rounded up. The SDK's `amount0Delta`
+ * can miss the last rounding and be a unit short, and both throw past
+ * uint128.
+ */
+export const amount0For = (liquidity: bigint, lower: bigint, upper: bigint) =>
+  dividedUp(dividedUp(liquidity * Q128 * (upper - lower), upper), lower);
+export const amount1For = (liquidity: bigint, lower: bigint, upper: bigint) =>
+  dividedUp(liquidity * (upper - lower), Q128);
 
 /** The amounts one unit of liquidity takes at the range's price, in Q256. */
 export function amountsPerLiquidity(range: RangePrices) {
@@ -237,8 +247,8 @@ function applyInput(pool: PoolSnapshot, input: PoolInput): boolean {
     if (next === undefined) return false;
     const limit = toSqrtRatio(next.tick, "evm");
     const capacity = input.isToken1
-      ? amount1Delta(pool.sqrtPrice, limit, pool.liquidity, true)
-      : amount0Delta(limit, pool.sqrtPrice, pool.liquidity, true);
+      ? amount1For(pool.liquidity, pool.sqrtPrice, limit)
+      : amount0For(pool.liquidity, limit, pool.sqrtPrice);
     if (remaining < capacity) {
       const move = input.isToken1
         ? nextSqrtRatioFromAmount1

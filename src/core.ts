@@ -81,6 +81,11 @@ export interface QuoteIntent {
   zeroXExcludedSources?: string;
   /** Asks 0x for this, in parts per million, in place of `slippageBps`. */
   zeroXSlippagePpm?: bigint;
+  /**
+   * Fails the whole request, whatever other sources offer, when 0x reports a
+   * tax on transfers of either token.
+   */
+  refusesTaxedTokens?: boolean;
 }
 
 export interface SwapPreparationIntent extends QuoteIntent {
@@ -539,14 +544,10 @@ export async function getQuotesWithPlans(
   };
 }
 
-/**
- * The best indicative output, for sizing a swap before asking for calldata.
- * `check` can end the preparation by throwing.
- */
+/** The best indicative output, for sizing a swap before asking for calldata. */
 export async function indicativeSwap(
   env: Env,
   intent: QuoteIntent,
-  check: (candidate: QuoteCandidate) => void,
   fetcher: Fetcher = fetch,
 ) {
   const { candidates } = await collectQuotes(
@@ -554,7 +555,6 @@ export async function indicativeSwap(
     { ...intent, source: "all" },
     fetcher,
   );
-  candidates.forEach(check);
   return candidates.reduce((best, next) =>
     next.amountOut > best.amountOut ? next : best,
   );
@@ -978,6 +978,11 @@ async function collectQuotes(
       }
     }),
   );
+  const taxed = settled.find(
+    (result) =>
+      result.status === "rejected" && failureCode(result.reason) === TAXED_TOKEN,
+  );
+  if (taxed?.status === "rejected") throw taxed.reason;
   const candidates: QuoteCandidate[] = [];
   const failures: CandidateFailure[] = [];
   settled.forEach((result, index) => {
@@ -1117,6 +1122,23 @@ async function quoteEkubo(
   };
 }
 
+const TAXED_TOKEN = "transfer_tax_token";
+
+function assertNoTransferTax(quote: ZeroXQuote) {
+  const { tokenMetadata } = quote as {
+    tokenMetadata?: Record<string, Record<string, unknown> | null> | null;
+  };
+  const isTaxed = Object.values(tokenMetadata ?? {}).some((taxes) =>
+    Object.values(taxes ?? {}).some((bps) => Number(bps ?? 0) > 0),
+  );
+  if (isTaxed) {
+    throw new ServiceError(
+      TAXED_TOKEN,
+      "0x reports a tax on transfers of one of these tokens, so less would arrive than any quote states. Nothing was prepared.",
+    );
+  }
+}
+
 async function quoteZeroX(
   env: Env,
   intent: QuoteSelectionIntent,
@@ -1165,6 +1187,8 @@ async function quoteZeroX(
   }).catch((error: unknown) => {
     throw zeroXInputError(error) ?? error;
   });
+  // Before anything else about the quote: the tax is the token's.
+  if (intent.refusesTaxedTokens) assertNoTransferTax(quote);
   if (!quote.liquidityAvailable) {
     throw new ServiceError(
       "quote_unavailable",

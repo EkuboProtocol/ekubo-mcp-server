@@ -7,6 +7,7 @@ import {
   type PairAmounts,
   planRatioSwap,
   poolPrice,
+  priceDifferenceBps,
   type RangePrices,
   settleRatioSwap,
   sqrtPriceAfterInputs,
@@ -70,6 +71,16 @@ describe("any-ratio maths", () => {
     const swap = planRatioSwap({ amount0: 0n, amount1: E18 }, edge)!;
     expect(swap.sellToken0).toBe(false);
     expect(swap.amount * 1_000n).toBeLessThan(E18);
+  });
+
+  it("estimates a small swap through a full-range pool", () => {
+    const ends = [{ tick: -88_722_835, delta: 1_000n * E18 }, { tick: 88_722_835, delta: -1_000n * E18 }];
+    const pool = { sqrtPrice: at(0), tick: 0, liquidity: 1_000n * E18, ticks: ends };
+    // The capacity up to the end of the pool does not fit in uint128.
+    const up = sqrtPriceAfterInputs(pool, [{ isToken1: true, amount: E18 }])!;
+    const down = sqrtPriceAfterInputs(pool, [{ isToken1: false, amount: E18 }])!;
+    expect(priceDifferenceBps(poolPrice(up), poolPrice(at(0)))).toBeCloseTo(20.01, 1);
+    expect(priceDifferenceBps(poolPrice(down), poolPrice(at(0)))).toBeCloseTo(-19.97, 1);
   });
 
   it("finishes sizing a swap of a few thousand units", () => {
@@ -258,7 +269,9 @@ interface World {
   zeroXExtra?: Json;
   /** The share of what is asked for that Ekubo's route can sell. */
   ekuboFills?: number;
-  ekuboPartial?: boolean;
+  /** Where the pool's liquidity ends on both sides. */
+  poolEnd?: number;
+  ekuboPartial?: unknown;
   /** Added to the only node of Ekubo's route. */
   ekuboNode?: Json;
   tokens?: () => Response;
@@ -278,8 +291,8 @@ function mockWorld(world: World = {}) {
       if (url.pathname.startsWith("/tokens/batch")) return world.tokens?.() ?? Response.json([]);
       if (url.pathname.endsWith("/liquidity")) {
         return Response.json({ data: [
-          { tick: -900_000, net_liquidity_delta_diff: STATE.liquidity },
-          { tick: 900_000, net_liquidity_delta_diff: `-${STATE.liquidity}` },
+          { tick: -(world.poolEnd ?? 900_000), net_liquidity_delta_diff: STATE.liquidity },
+          { tick: world.poolEnd ?? 900_000, net_liquidity_delta_diff: `-${STATE.liquidity}` },
         ] });
       }
       return Response.json({
@@ -301,7 +314,7 @@ function answer(source: number | (() => Response), quote: (rate: number) => Resp
   return typeof source === "function" ? source() : quote(source);
 }
 
-function ekuboQuote(url: URL, rate: number, route: string, pool: ReturnType<typeof keyFor>, fills = 1, partial = fills < 1, extra: Json = {}) {
+function ekuboQuote(url: URL, rate: number, route: string, pool: ReturnType<typeof keyFor>, fills = 1, partial: unknown = fills < 1, extra: Json = {}) {
   const [, , asked, tokenIn, tokenOut] = url.pathname.split("/") as [string, string, string, string, string];
   const amount = ((BigInt(asked!) * BigInt(fills * 100)) / 100n).toString();
   const out = ((BigInt(amount) * BigInt(rate)) / 1_000_000n).toString();
@@ -311,7 +324,7 @@ function ekuboQuote(url: URL, rate: number, route: string, pool: ReturnType<type
     block_number: 1, block_hash: "0x01", total_calculated: out, estimated_gas_cost: 25_000, price_impact: 0.001,
     splits: [{
       amount_specified: amount, amount_calculated: out,
-      route: [{ swap: { type: "core", pool_key: key, sqrt_ratio_limit: "0x0", skip_ahead: 0, ...(partial ? { allow_partial: true } : {}) }, ...extra }],
+      route: [{ swap: { type: "core", pool_key: key, sqrt_ratio_limit: "0x0", skip_ahead: 0, ...(partial ? { allow_partial: partial } : {}) }, ...extra }],
       ...(route === "target-unaccounted" ? {} : { hop_accounting: [{
         token_in: tokenIn, token_out: tokenOut, amount_in: amount, amount_out: out,
         components: [{ kind: "core_fee", token: tokenIn, amount: (BigInt(amount) / 1_000n).toString() }, { kind: "core_fee", token: tokenOut, amount: "0" }],
@@ -634,8 +647,10 @@ describe("any-ratio deposit through MCP", () => {
     // The router's address has no code there, so calling it swaps nothing.
     mockWorld({ route: "elsewhere" });
     expect(await refusal({ ...args, chain_id: "300" })).toContain("needs a router this chain does not have");
-    mockWorld({ route: "elsewhere", ekuboPartial: true, zeroX: ZERO_X_EMPTY });
-    expect(await refusal({ ...args, amount0: "0", amount1: E18.toString() })).toContain("may sell only part");
+    for (const ekuboPartial of [true, 1, "true", "false"]) {
+      mockWorld({ route: "elsewhere", ekuboPartial, zeroX: ZERO_X_EMPTY });
+      expect(await refusal({ ...args, amount0: "0", amount1: E18.toString() })).toContain("may sell only part");
+    }
     const tokenMetadata = { buyToken: { buyTaxBps: "100", sellTaxBps: "0" }, sellToken: { buyTaxBps: "0" } };
     // The flag counts on whichever kind of hop the router is given.
     const orders = { forwardee: OTHER, token0: NATIVE, token1: USDC, start_level: 0, limit_level: 1, allow_partial: true };
@@ -646,6 +661,14 @@ describe("any-ratio deposit through MCP", () => {
       const { spy, quotes } = mockWorld({ ekubo, zeroXExtra: { tokenMetadata } });
       expect(content(await failure({ ...args, amount0: "2000000" })).error).toMatchObject({ code: "transfer_tax_token" });
       expect(quotes()).toHaveLength(2);
+      spy.mockRestore();
+    }
+    // Also when only the firm answer says so, and is no usable quote itself.
+    for (const unusable of [{ minBuyAmount: "0" }, { minBuyAmount: undefined }, { liquidityAvailable: false }]) {
+      let answers = 0;
+      const zeroX = () => Response.json(++answers === 1 ? { liquidityAvailable: false } : { liquidityAvailable: true, sellAmount: "1", buyAmount: "1", tokenMetadata, ...unusable });
+      const { spy } = mockWorld({ zeroX });
+      expect(content(await failure({ ...args, amount0: "2000000" })).error).toMatchObject({ code: "transfer_tax_token" });
       spy.mockRestore();
     }
     mockWorld({ ekubo: NO_ROUTE, zeroX: 1_000_000, zeroXExtra: { minBuyAmount: (2n * E18).toString() }, tamper: () => ({ minimum: 2n * E18 }) });
@@ -673,21 +696,22 @@ describe("any-ratio deposit through MCP", () => {
     mockWorld({ ekubo: NO_ROUTE, zeroX: 1_000_000 });
     const { swap } = (await success({ ...args, swap_slippage_bps: 0 })).value.terms;
     expect(swap.minimum_received).toBe(swap.expected_received);
-    // The router's minimum for 1 bps of 100,011 units is 100,000, a unit too low.
-    mockWorld({ route: "elsewhere", ekubo: 1_000_000, zeroX: ZERO_X_EMPTY });
-    expect(content(await failure({ ...args, amount0: "200012", swap_slippage_bps: 1 })).error.details).toContainEqual(expect.objectContaining({ source: "ekubo", code: "swap_terms_mismatch" }));
-    // 0x rounds down as well, and is asked for a little less than the tolerance.
-    for (const [amount0, bps] of [["200012", 1], ["1999", 50], ["2000007", 1], [E18.toString(), 50], ["4", 5]] as const) {
-      const { spy } = mockWorld({ ekubo: NO_ROUTE, zeroX: 1_000_000 });
-      const { swap: rounded } = (await success({ ...args, amount0, swap_slippage_bps: bps })).value.terms;
+    // 0x rounds down, and is asked for a little less than the tolerance.
+    for (const source of [{ ekubo: NO_ROUTE, zeroX: 1_000_000 }, { ekubo: 1_000_000, zeroX: ZERO_X_EMPTY, route: "elsewhere" as const }]) for (const [amount0, bps] of [["200012", 1], ["1999", 50], ["2000007", 1], [E18.toString(), 50], ["4", 50]] as const) {
+      const { spy } = mockWorld(source);
+      const { terms, atomicity } = (await success({ ...args, amount0, swap_slippage_bps: bps })).value;
+      const { swap: rounded } = terms;
+      if (rounded.source === "ekubo") {
+        // The swap for wallets without a batch keeps to it as well.
+        const { tool, arguments: input } = atomicity.without_atomic_batch.steps[0];
+        const [option] = content(await rpc("tools/call", { name: tool, arguments: input })).quotes;
+        expect(JSON.stringify(option)).toContain(`"minimum_amount_out":"${rounded.minimum_received}"`);
+      }
       const [least, expected] = [BigInt(rounded.minimum_received), BigInt(rounded.expected_received)];
       expect(least * 10_000n).toBeGreaterThanOrEqual(expected * BigInt(10_000 - bps));
       expect(rounded.slippage_bps).toBe(bps);
       spy.mockRestore();
     }
-    // Of two units, the router's minimum for 50 bps is one.
-    mockWorld({ route: "elsewhere", ekubo: 1_000_000, zeroX: ZERO_X_EMPTY });
-    expect(content(await failure({ ...args, amount0: "4" })).error.details).toContainEqual(expect.objectContaining({ source: "ekubo", code: "swap_terms_mismatch" }));
   });
 
   it("refuses bounds that a full-range or stableswap pool does not have", async () => {
@@ -735,6 +759,17 @@ describe("any-ratio deposit through MCP", () => {
     // The checks are centered there too, so the indexed price is past them.
     expect(BigInt(deposit.price_check.minimum_sqrt_ratio)).toBeLessThan(BigInt(price.expected_sqrt_ratio));
     expect(BigInt(deposit.price_check.maximum_sqrt_ratio)).toBeLessThan(at(0));
+  });
+
+  it("deposits into a full-range pool that its own swap goes through", async () => {
+    const pool = derivePoolId({ token0: NATIVE, token1: USDC, extension: NATIVE, fee: "0", stableswapParams: { centerTick: 0, amplification: 0 } }) as ReturnType<typeof keyFor>;
+    for (const amounts of [{}, { amount0: "0", amount1: E18.toString() }]) {
+      const { spy } = mockWorld({ pool, poolEnd: 88_722_835, zeroX: ZERO_X_EMPTY });
+      const { pool_price: price } = (await success({ ...args, ...amounts, pool_id: pool.pool_id, tick_lower: -88_722_835, tick_upper: 88_722_835 })).value.terms;
+      expect(price.swap_uses_target_pool).toBe("yes");
+      expect(Math.abs(price.expected_move_from_swap_bps)).toBeCloseTo(10, 0);
+      spy.mockRestore();
+    }
   });
 
   it("does not claim to know a move the provider does not state", async () => {

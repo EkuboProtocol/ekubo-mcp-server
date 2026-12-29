@@ -6,6 +6,8 @@ import {
 } from "@ekubo/sdk";
 import { type Address, encodeFunctionData, type Hex } from "viem";
 import {
+  amount0For,
+  amount1For,
   amountsPerLiquidity,
   BPS,
   clamp,
@@ -235,18 +237,6 @@ function acceptedPrices(
     high: high === null ? checked.high : smaller(high, checked.high),
   };
 }
-
-const dividedUp = (value: bigint, by: bigint) => (value + by - 1n) / by;
-
-/**
- * Core's `amount0Delta` and `amount1Delta`, rounded up. The SDK's `amount0Delta`
- * can miss the last rounding and be a unit short, which for a few base units is
- * all of them.
- */
-const amount0For = (liquidity: bigint, lower: bigint, upper: bigint) =>
-  dividedUp(dividedUp(liquidity * Q128 * (upper - lower), upper), lower);
-const amount1For = (liquidity: bigint, lower: bigint, upper: bigint) =>
-  dividedUp(liquidity * (upper - lower), Q128);
 
 /** What Core takes for this liquidity. It rounds up, but never past the maxima. */
 function amountsFor(
