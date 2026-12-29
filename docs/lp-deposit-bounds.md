@@ -2,7 +2,8 @@
 
 How `prepare_lp_position_deposit` (`slippage_bps`) and
 `prepare_lp_position_deposit_any_ratio` (`deposit_slippage_bps`) bound a deposit.
-Both use `src/deposit-bounds.ts`, and the same inputs give the same calls. The
+Both use `src/deposit-bounds.ts`: the same maxima and expected price give the same
+calls. The any-ratio tool first trims what is left after its swap to the range's ratio. The
 interface follows the same rule on EVM chains (`src/util/evm/depositBounds.ts`) and has
 the same vectors (`test/fixtures/deposit-bounds.vectors.json`), except that its floor
 without price checks is still one unit lower (see below) and the reported losses are
@@ -101,7 +102,8 @@ position is worth at `s`, as a share of the value put in. At 1%:
 | ±0.5% | 12.5 bps | 12.5 bps |
 | 0.3% above the price, both tokens given | 248 bps | 0 (token1 is not sent) |
 
-It grows with the square of the tolerance and as the range narrows, and never
+Rounding to whole base units is not included, which only shows with amounts of a few
+thousand units. It grows with the square of the tolerance and as the range narrows, and never
 exceeds the tolerance.
 
 ## Atomic batches

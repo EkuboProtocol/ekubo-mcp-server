@@ -59,8 +59,8 @@ Both are required, have no server default and are never widened.
 The interface starts both kinds of deposit at 1%, also in full-range pools. Take the
 user's own number all the same.
 
-The deposit bound is the one `prepare_lp_position_deposit` uses: the same inputs
-give the same calls. It assumes the expected pool price is the market's;
+The deposit bound is the one `prepare_lp_position_deposit` uses: the same maxima and
+expected price give the same calls. It assumes the expected pool price is the market's;
 `above_swap_price_bps` shows whether it is.
 
 Front-running the swap can cost up to `swap_slippage_bps` of its output, in
@@ -88,7 +88,7 @@ used and that the move is unknown.
 The deposit relies on the swap's minimum, and a sender who holds more of a token
 than they offered would not notice a short swap. So the 0x calldata is decoded
 and refused unless it goes to AllowanceHolder, approves only AllowanceHolder,
-sells exactly the token and amount asked for, sends exactly the native value,
+sells the token asked for and at most the amount, sends exactly the native value,
 names the sender as recipient, and carries the bought token and stated minimum.
 The contract behind AllowanceHolder must be a Settler, since only a Settler is known
 to enforce that minimum. Settlers are replaced every few weeks, so their addresses are
@@ -96,7 +96,8 @@ derived from 0x's deployer (`src/zero-x-settler.ts`), which no one else can depl
 from. That does not show that 0x still uses it: only its registry's `ownerOf(2)` and
 `prev(2)` do, and the server reads no chain state, so 0x's API is trusted to name a
 current one. The actions inside are not checked; the Settler reverts if they miss the
-minimum.
+minimum. It may take less than the amount, so the plan clears the swap's approval
+afterwards.
 
 Also refused: a quote that sells less than was asked or may fill in part, one whose
 minimum is not within `swap_slippage_bps`, and an Ekubo quote on a chain without the

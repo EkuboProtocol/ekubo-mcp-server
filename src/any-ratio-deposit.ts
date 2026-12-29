@@ -53,6 +53,7 @@ import {
   DEPOSIT_FAILURE_POLICY,
   depositProtection,
   depositProtectionNote,
+  erc20Approval,
   normalizeAddress,
   positionOwnerValidation,
   positionsDepositSteps,
@@ -155,7 +156,7 @@ const FAILURE_POLICY: SimulationFailurePolicy = {
   execution_reverted: {
     action: "reprepare_plan",
     instruction:
-      "The swap fell below its minimum output or the pool price left the deposit tolerance. The batch is atomic, so nothing was swapped or deposited. Prepare again for a fresh quote with the same tolerances; only the user can widen either one.",
+      "The batch is atomic, so nothing was swapped or deposited. Decode the revert. SqrtRatioLimitWrongDirection means the pool price left the deposit tolerance; DepositFailedDueToSlippage means it moved where these amounts give less than minimum_liquidity, which can be within the tolerance; a revert in the swap step usually means its output fell below the minimum. For these, prepare again for a fresh quote with the same tolerances; only the user can widen either one. For any other revert, check balances and ownership first.",
   },
 };
 
@@ -719,7 +720,7 @@ function anyRatioResult(prepared: Prepared) {
   const { input, pool, swap, terms } = prepared;
   const positionsAddress = positionsV3Address(input.chainId);
   const steps: ExecutionPlanStepInput[] = [
-    ...swapSteps(swap),
+    ...swapSteps(input.chainId, swap),
     ...positionsDepositSteps({
       chainId: input.chainId,
       tokenId: input.tokenId,
@@ -803,7 +804,10 @@ function anyRatioResult(prepared: Prepared) {
   };
 }
 
-function swapSteps(swap: FirmSwap | null): ExecutionPlanStepInput[] {
+function swapSteps(
+  chainId: string,
+  swap: FirmSwap | null,
+): ExecutionPlanStepInput[] {
   if (swap === null) return [];
   return [
     ...swap.prepared.approvals.map((transaction) => ({
@@ -811,7 +815,24 @@ function swapSteps(swap: FirmSwap | null): ExecutionPlanStepInput[] {
       transaction,
     })),
     { kind: "execution", transaction: swap.prepared.transaction },
+    ...swapAllowanceCleanup(chainId, swap),
   ];
+}
+
+/**
+ * AllowanceHolder takes the amount sold as a limit, so a Settler that needs less
+ * for the minimum output would leave the rest approved. Ekubo's router takes
+ * exactly what it is approved for, as routes that may fill in part are refused.
+ */
+function swapAllowanceCleanup(
+  chainId: string,
+  { candidate, prepared }: FirmSwap,
+): ExecutionPlanStepInput[] {
+  if (candidate.source !== "0x") return [];
+  return prepared.approvals.slice(-1).map(({ to }) => ({
+    kind: "allowance_cleanup",
+    transaction: erc20Approval(chainId, to, ALLOWANCE_HOLDER, 0n).transaction,
+  }));
 }
 
 function anyRatioJurisdiction(
@@ -886,6 +907,7 @@ function swapNotes(swap: FirmSwap | null): string[] {
     "The deposit is sized on swap.minimum_received; anything received above it, up to swap.expected_received, stays with the sender.",
     ...(swap.candidate.source === "0x"
       ? [
+          "amount_sold is the most 0x can take. If it takes less, the rest stays with the sender and its approval is cleared.",
           "0x keeps output above its quote and states no expiry here; some of its quotes last only about a minute, so simulate promptly.",
         ]
       : []),

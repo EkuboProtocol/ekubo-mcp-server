@@ -1333,7 +1333,7 @@ function withdrawalSimulationFailurePolicy() {
   };
 }
 
-function erc20Approval(
+export function erc20Approval(
   chainId: string,
   token: Address,
   spender: Address,

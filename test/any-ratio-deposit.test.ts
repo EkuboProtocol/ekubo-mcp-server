@@ -734,6 +734,23 @@ describe("any-ratio deposit through MCP", () => {
     }
   });
 
+  it("clears what a 0x swap may leave of its approval", async () => {
+    // The Settler may need less than the amount and still meet the minimum.
+    mockWorld({ ekubo: NO_ROUTE });
+    const { plan, value } = await success({ ...args, amount0: "0", amount1: E18.toString(), tick_lower: 1_000, tick_upper: 40_000 });
+    expect(describeSteps(plan)).toEqual(["approve swap", "swap", "approve swap 0", "check price", "check price", "mintAndDeposit", "refundNativeToken"]);
+    expect(plan.ordered_steps[2].transaction.to).toBe(getAddress(USDC));
+    expect(value.terms.notes.join(" ")).toContain("the most 0x can take");
+    expect(describeSteps((await success(args)).plan)).not.toContain("approve swap 0");
+  });
+
+  it("explains a revert that leaves the price within the tolerance", async () => {
+    mockWorld();
+    const { instruction } = (await success({ ...args, tick_lower: 0, tick_upper: 90_000 })).plan.simulation_failure_policy.execution_reverted;
+    expect(instruction).toContain("can be within the tolerance");
+    expect(instruction).toContain("For any other revert");
+  });
+
   it("refuses a 0x approval to any address but AllowanceHolder", async () => {
     mockWorld({ ekubo: NO_ROUTE, zeroXExtra: { issues: { allowance: { actual: "0", spender: OTHER } } } });
     expect(content(await failure({ ...args, amount0: "0", amount1: E18.toString() })).error.details)
