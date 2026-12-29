@@ -150,13 +150,6 @@ const NOTABLE_BPS = 100;
 /** Less accepted price movement than this and ordinary trading can revert it. */
 const TIGHT_BPS = 10;
 
-/**
- * Core also stops at boundaries of its tick bitmap and rounds the amount and
- * the fee at each. The estimate leaves those stops out: from this many base
- * units on, a unit or two per stop is a fraction of a basis point.
- */
-const TINY_SWAP = 100_000n;
-
 const NOTHING_TO_DEPOSIT =
   "These amounts give no liquidity in this range within deposit_slippage_bps (too few base units to hold that tolerance), or more than a pool can hold. Use other amounts or a different range.";
 
@@ -647,9 +640,11 @@ async function poolSnapshot(
   fetcher: Fetcher,
 ): Promise<PoolSnapshot | null> {
   const { sqrtPrice, tick, liquidity, decodedConfig } = pool;
+  const fee = BigInt(decodedConfig.fee);
   if (decodedConfig.pool_type === "concentrated") {
     const ticks = await poolTicks(env, input, pool, fetcher);
-    return ticks && { sqrtPrice, tick, liquidity, ticks };
+    const tickSpacing = decodedConfig.tick_spacing;
+    return ticks && { sqrtPrice, tick, liquidity, ticks, fee, tickSpacing };
   }
   // Every position has the pool's one range, which the input was checked to be.
   // Core stores all the liquidity whatever the price, and uses it only inside.
@@ -662,6 +657,8 @@ async function poolSnapshot(
       { tick: lower, delta: liquidity },
       { tick: upper, delta: -liquidity },
     ],
+    fee,
+    tickSpacing: null,
   };
 }
 
@@ -737,7 +734,7 @@ interface HopAccounting {
 }
 
 /**
- * What an Ekubo route puts into the pool, after fees. Null when the route uses
+ * What an Ekubo route puts into the pool. Null when the route uses
  * the pool but the quote does not say with how much.
  */
 function routeInputs(
@@ -749,7 +746,7 @@ function routeInputs(
       .hop_accounting;
     return split.route.flatMap((node, index) =>
       node.swap !== undefined && isSamePool(node.swap.pool_key, pool)
-        ? [hopInput(accounting?.[index], pool)]
+        ? [hopInput(accounting?.[index], node.swap.skip_ahead, pool)]
         : [],
     );
   });
@@ -776,15 +773,21 @@ function isSamePool(
 
 function hopInput(
   hop: HopAccounting | undefined,
+  skipAhead: number,
   pool: TargetPool,
 ): PoolInput | null {
-  if (hop === undefined) return null;
+  if (hop === undefined || !Number.isSafeInteger(skipAhead)) return null;
+  // What is taken before Core's swap. Core takes the pool's own fee step by step.
   const fees = (hop.components ?? [])
-    .filter(({ token }) => BigInt(token) === BigInt(hop.token_in))
+    .filter(
+      ({ kind, token }) =>
+        kind !== "core_fee" && BigInt(token) === BigInt(hop.token_in),
+    )
     .reduce((total, { amount }) => total + BigInt(amount), 0n);
   return {
     isToken1: BigInt(hop.token_in) === BigInt(pool.poolKey.token1),
     amount: BigInt(hop.amount_in) - fees,
+    skipAhead,
   };
 }
 
@@ -1087,7 +1090,10 @@ function warnings(
   const { swap, terms } = prepared;
   const { down, up } = terms.acceptedMoveBps;
   const isTight = [down, up].some(
-    (move) => move !== null && Math.abs(move) < TIGHT_BPS,
+    (move) =>
+      move !== null &&
+      // Not when the user's own tolerance is what makes it small.
+      Math.abs(move) < Math.min(TIGHT_BPS, 0.9 * prepared.input.depositSlippageBps),
   );
   return [
     ...(gap !== null && Math.abs(gap) >= NOTABLE_BPS
@@ -1101,7 +1107,6 @@ function warnings(
         ]
       : []),
     ...unknownMoveWarning(swap?.effect),
-    ...tinySwapWarning(swap),
     ...leftoverWarning(prepared),
     ...(isTight
       ? [
@@ -1125,14 +1130,6 @@ function leftoverWarning({ input, swap, range, terms }: Prepared): string[] {
     : [
         `About ${leftBps} bps of the value is expected to stay in the wallet undeposited. See expected_left_with_sender.`,
       ];
-}
-
-function tinySwapWarning(swap: FirmSwap | null): string[] {
-  return swap?.effect.estimated && swap.plan.amount < TINY_SWAP
-    ? [
-        `The swap is only ${swap.plan.amount} base units. Core's rounding by single units can then move the pool's price further from the estimate than the deposit tolerance, and the whole plan reverts. A larger amount avoids it.`,
-      ]
-    : [];
 }
 
 function unknownMoveWarning(effect: PoolEffect | undefined): string[] {

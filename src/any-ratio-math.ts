@@ -1,6 +1,4 @@
-import {
-  toSqrtRatio,
-} from "@ekubo/sdk";
+import { EVM_MAX_TICK, EVM_MIN_TICK, toSqrtRatio } from "@ekubo/sdk";
 
 /** Square roots of token1-per-token0 base-unit prices, in Q128. */
 export interface RangePrices {
@@ -25,6 +23,7 @@ export interface RatioSwap {
   amount: bigint;
 }
 
+const Q64 = 1n << 64n;
 export const Q128 = 1n << 128n;
 export const Q256 = 1n << 256n;
 export const BPS = 10_000n;
@@ -215,17 +214,25 @@ export interface PoolSnapshot {
   liquidity: bigint;
   /** Initialized ticks with their net liquidity, in ascending order. */
   ticks: { tick: number; delta: bigint }[];
+  /** Out of 2^64. */
+  fee: bigint;
+  /** Null for a pool whose ticks are not in Core's bitmap. */
+  tickSpacing: number | null;
 }
 
 export interface PoolInput {
   isToken1: boolean;
-  /** Input reaching the pool's curve, after fees. */
+  /** What Core's swap is given, with the pool's own fee still in it. */
   amount: bigint;
+  /** How many words of the tick bitmap Core may search past the first. */
+  skipAhead: number;
 }
 
 /**
- * The pool's square-root price after these exact inputs, walking its indexed
- * ticks. Null when the known liquidity cannot absorb them.
+ * The pool's square-root price after these exact inputs, taking the steps of
+ * Core's swap. They matter to the last unit: where there is a gap in the
+ * liquidity, one unit decides whether the price crosses it. Null when the known
+ * liquidity cannot absorb the inputs.
  */
 export function sqrtPriceAfterInputs(
   pool: PoolSnapshot,
@@ -238,10 +245,41 @@ export function sqrtPriceAfterInputs(
   return state.sqrtPrice;
 }
 
-function nextTick({ ticks, tick: current }: PoolSnapshot, isUpward: boolean) {
-  return isUpward
-    ? ticks.find(({ tick }) => tick > current)
-    : ticks.filter(({ tick }) => tick <= current).at(-1);
+interface Stop {
+  tick: number;
+  /** What Core adds to the liquidity in use when the price rises past it. */
+  delta: bigint;
+}
+
+/** Core's `TICK_BITMAP_STORAGE_OFFSET`, less its whole words. */
+const BITMAP_OFFSET = 89_421_695 % 256;
+
+/** Where Core's bitmap search gives up when it finds no initialized tick. */
+function searchEnd(
+  from: number,
+  spacing: number,
+  skipAhead: number,
+  isUpward: boolean,
+): number {
+  const index = Math.floor(from / spacing) + BITMAP_OFFSET + (isUpward ? 1 : 0);
+  const word = Math.floor(index / 256) + (isUpward ? skipAhead : -skipAhead);
+  const end = (word * 256 + (isUpward ? 255 : 0) - BITMAP_OFFSET) * spacing;
+  return Math.max(EVM_MIN_TICK, Math.min(EVM_MAX_TICK, end));
+}
+
+/** The next tick Core stops at. Undefined when no liquidity is left that way. */
+function nextStop(
+  { ticks, tick: from, liquidity, tickSpacing }: PoolSnapshot,
+  { isToken1: isUpward, skipAhead }: PoolInput,
+): Stop | undefined {
+  const next = isUpward
+    ? ticks.find(({ tick }) => tick > from)
+    : ticks.filter(({ tick }) => tick <= from).at(-1);
+  // Without liquidity a stop on the way changes nothing.
+  if (next === undefined || tickSpacing === null || liquidity === 0n) return next;
+  const end = searchEnd(from, tickSpacing, skipAhead, isUpward);
+  const isFound = isUpward ? next.tick <= end : next.tick >= end;
+  return isFound ? next : { tick: end, delta: 0n };
 }
 
 /** Core's `toSqrtRatio` and back: the price as its compact format holds it. */
@@ -259,8 +297,9 @@ function compact(price: bigint, isUp: boolean): bigint | null {
  * is worth many basis points where the pool holds few units of token0.
  */
 function priceAfterInput(
-  { sqrtPrice, liquidity }: Pick<PoolSnapshot, "sqrtPrice" | "liquidity">,
-  { isToken1, amount }: PoolInput,
+  { sqrtPrice, liquidity }: PoolSnapshot,
+  isToken1: boolean,
+  amount: bigint,
 ): bigint | null {
   if (amount === 0n) return sqrtPrice;
   const scaled = liquidity * Q128;
@@ -269,35 +308,47 @@ function priceAfterInput(
     : compact(dividedUp(scaled, scaled / sqrtPrice + amount), true);
 }
 
-function isBefore(
+/**
+ * Swaps up to the limit. What is left of the amount, or null when the price
+ * stops short of the limit.
+ */
+function swapUpTo(
+  pool: PoolSnapshot,
+  isToken1: boolean,
+  amount: bigint,
   limit: bigint,
-  price: bigint | null,
-  isUpward: boolean,
-): price is bigint {
-  return price !== null && (isUpward ? price < limit : price > limit);
+): bigint | null {
+  if (pool.liquidity === 0n) return amount;
+  const taken = amount - dividedUp(amount * pool.fee, Q64);
+  const reached = priceAfterInput(pool, isToken1, taken);
+  if (reached === limit) return 0n;
+  if (reached !== null && reached < limit === isToken1) {
+    pool.sqrtPrice = reached;
+    return null;
+  }
+  const needed = isToken1
+    ? amount1For(pool.liquidity, pool.sqrtPrice, limit)
+    : amount0For(pool.liquidity, limit, pool.sqrtPrice);
+  return amount - dividedUp(needed * Q64, Q64 - pool.fee);
 }
+
+/** More stops than this cost Core more gas than any quoted route. */
+const MAX_STOPS = 1_000;
 
 function applyInput(pool: PoolSnapshot, input: PoolInput): boolean {
   const { isToken1 } = input;
   let remaining = input.amount;
-  while (remaining > 0n) {
-    const next = nextTick(pool, isToken1);
+  for (let stops = 0; stops < MAX_STOPS && remaining > 0n; stops++) {
+    const next = nextStop(pool, input);
     if (next === undefined) return false;
     const limit = toSqrtRatio(next.tick, "evm");
-    if (pool.liquidity > 0n) {
-      const reached = priceAfterInput(pool, { isToken1, amount: remaining });
-      if (isBefore(limit, reached, isToken1)) {
-        pool.sqrtPrice = reached;
-        return true;
-      }
-      remaining -= isToken1
-        ? amount1For(pool.liquidity, pool.sqrtPrice, limit)
-        : amount0For(pool.liquidity, limit, pool.sqrtPrice);
-    }
+    const left = swapUpTo(pool, isToken1, remaining, limit);
+    if (left === null) return true;
+    remaining = left;
     pool.sqrtPrice = limit;
     pool.tick = isToken1 ? next.tick : next.tick - 1;
     pool.liquidity += isToken1 ? next.delta : -next.delta;
     if (pool.liquidity < 0n) return false;
   }
-  return true;
+  return remaining <= 0n;
 }

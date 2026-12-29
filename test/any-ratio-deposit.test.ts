@@ -76,10 +76,10 @@ describe("any-ratio maths", () => {
 
   it("estimates a small swap through a full-range pool", () => {
     const ends = [{ tick: -88_722_835, delta: 1_000n * E18 }, { tick: 88_722_835, delta: -1_000n * E18 }];
-    const pool = { sqrtPrice: at(0), tick: 0, liquidity: 1_000n * E18, ticks: ends };
+    const pool = { sqrtPrice: at(0), tick: 0, liquidity: 1_000n * E18, ticks: ends, fee: 0n, tickSpacing: null };
     // The capacity up to the end of the pool does not fit in uint128.
-    const up = sqrtPriceAfterInputs(pool, [{ isToken1: true, amount: E18 }])!;
-    const down = sqrtPriceAfterInputs(pool, [{ isToken1: false, amount: E18 }])!;
+    const up = sqrtPriceAfterInputs(pool, [{ isToken1: true, amount: E18, skipAhead: 0 }])!;
+    const down = sqrtPriceAfterInputs(pool, [{ isToken1: false, amount: E18, skipAhead: 0 }])!;
     expect(priceDifferenceBps(poolPrice(up), poolPrice(at(0)))).toBeCloseTo(20.01, 1);
     expect(priceDifferenceBps(poolPrice(down), poolPrice(at(0)))).toBeCloseTo(-19.97, 1);
   });
@@ -157,17 +157,17 @@ describe("any-ratio maths", () => {
   it("walks initialized ticks to find where a swap leaves the pool", () => {
     const pool = {
       sqrtPrice: at(0), tick: 0, liquidity: 3n * E18,
-      ticks: [{ tick: -10_000, delta: E18 }, { tick: -1_000, delta: 2n * E18 }, { tick: 1_000, delta: -2n * E18 }, { tick: 10_000, delta: -E18 }],
+      ticks: [{ tick: -10_000, delta: E18 }, { tick: -1_000, delta: 2n * E18 }, { tick: 1_000, delta: -2n * E18 }, { tick: 10_000, delta: -E18 }], fee: 0n, tickSpacing: 1_000,
     };
     const X = 1n << 128n;
     const toFirst = (3n * E18 * (at(1_000) - at(0))) / X;
     const beyond = (E18 * (at(5_000) - at(1_000))) / X;
-    const up = sqrtPriceAfterInputs(pool, [{ isToken1: true, amount: toFirst + beyond }])!;
+    const up = sqrtPriceAfterInputs(pool, [{ isToken1: true, amount: toFirst + beyond, skipAhead: 0 }])!;
     expect(Number(up) / Number(at(5_000))).toBeCloseTo(1, 9);
     expect(pool.sqrtPrice).toBe(at(0));
-    const down = sqrtPriceAfterInputs(pool, [{ isToken1: false, amount: toFirst + beyond }])!;
+    const down = sqrtPriceAfterInputs(pool, [{ isToken1: false, amount: toFirst + beyond, skipAhead: 0 }])!;
     expect(Number(down) / Number(at(-5_000))).toBeCloseTo(1, 4);
-    expect(sqrtPriceAfterInputs(pool, [{ isToken1: true, amount: 100n * E18 }])).toBeNull();
+    expect(sqrtPriceAfterInputs(pool, [{ isToken1: true, amount: 100n * E18, skipAhead: 0 }])).toBeNull();
   });
 
   // Start and end as the contracts give them: evm-contracts v3.4.0's
@@ -189,10 +189,55 @@ describe("any-ratio maths", () => {
     it(`moves the price as Core does: ${amount} of token${isToken1 ? 1 : 0} into ${liquidity} at tick ${tick}`, () => {
       expect(at(tick)).toBe(start);
       const ticks = [{ tick: -88_722_835, delta: liquidity }, { tick: 88_722_835, delta: -liquidity }];
-      const pool = { sqrtPrice: start, tick: tick === 88_722_835 ? tick - 1 : tick, liquidity, ticks };
-      expect(sqrtPriceAfterInputs(pool, [{ isToken1, amount }])).toBe(end);
+      const pool = { sqrtPrice: start, tick: tick === 88_722_835 ? tick - 1 : tick, liquidity, ticks, fee: 0n, tickSpacing: null };
+      expect(sqrtPriceAfterInputs(pool, [{ isToken1, amount, skipAhead: 0 }])).toBe(end);
     });
   }
+
+  // Four swaps in a row on a mainnet fork, in a pool made for it.
+  it("follows the deployed Core across ticks and a change of liquidity", () => {
+    const L = 11_987_063_915_849n;
+    const ticks = [
+      { tick: 2_165_000, delta: L }, { tick: 2_168_000, delta: 148_104_712n }, { tick: 2_169_000, delta: -145_580_311n },
+      { tick: 2_170_000, delta: -L }, { tick: 2_171_000, delta: -2_524_401n },
+    ];
+    for (const [sqrtPrice, tick, liquidity, isToken1, amount, after] of [
+      [1006097457146042068095002254234076839936n, 2_168_118, L + 148_104_712n, true, 33_383_121_984n, 1007044639959246115784710979457885667328n],
+      [1007044639959246115784710979457885667328n, 2_170_000, 2_524_401n, false, 9_542_668_461n, 1004678855402007818361751704953373589504n],
+      [1004678855402036205761058831403002626048n, 2_165_295, L, true, 83_380_971_378n, 1007548242565494737155014400108465750016n],
+      [1007548242565494737155014400108465750016n, 2_170_999, 2_524_401n, false, 4_054_529_534n, 1006038099177818198789533238844167553024n],
+    ] as const) {
+      const pool = { sqrtPrice, tick, liquidity, ticks, fee: 9223372036938460n, tickSpacing: 1_000 };
+      expect(sqrtPriceAfterInputs(pool, [{ isToken1, amount, skipAhead: 0 }])).toBe(after);
+    }
+  });
+
+  // Core's results, from a test of v3.4.0 by the reviewer of this code. Between
+  // its ticks the bitmap has a boundary at -13,952,000, where Core rounds.
+  it("stops where Core's search of the tick bitmap does", () => {
+    const pool = {
+      sqrtPrice: at(-13_960_000), tick: -13_960_000, liquidity: 2_200_000n, fee: (1n << 64n) / 2_000n, tickSpacing: 1_000,
+      ticks: [{ tick: -14_000_000, delta: 2_200_000n }, { tick: -13_956_000, delta: -100_000n }, { tick: -13_954_000, delta: -100_000n }, { tick: -13_000_000, delta: -2_000_000n }],
+    };
+    for (const [skipAhead, tick] of [[0, -13_912_775], [1, -13_911_586]] as const) {
+      const price = sqrtPriceAfterInputs(pool, [{ isToken1: true, amount: 50n, skipAhead }])!;
+      expect(price).toBeGreaterThanOrEqual(at(tick));
+      expect(price).toBeLessThan(at(tick + 1));
+    }
+  });
+
+  it("does not cross a gap in the liquidity that a unit of rounding keeps Core from", () => {
+    const L = 1_247_981_600_000_000n;
+    const pool = {
+      sqrtPrice: at(-26_688_500), tick: -26_688_500, liquidity: L, fee: (1n << 64n) / 10_000n, tickSpacing: 100,
+      ticks: [{ tick: -26_698_500, delta: L }, { tick: -26_687_500, delta: -L }, { tick: -26_685_500, delta: L }, { tick: -26_585_500, delta: -L }],
+    };
+    const move = (amount: bigint, skipAhead: number) => priceDifferenceBps(poolPrice(sqrtPriceAfterInputs(pool, [{ isToken1: true, amount, skipAhead }])!), poolPrice(pool.sqrtPrice));
+    expect(move(1_000_000n, 0)).toBeCloseTo(10, 1);
+    expect(move(1_000_000n, 1)).toBeCloseTo(30.04, 1);
+    // Far past the edge both are the same.
+    expect(move(1_100_000n, 0)).toBeCloseTo(move(1_100_000n, 1), 1);
+  });
 
   it("settles on a size that fits the price the swap itself leaves", () => {
     const prices = range(0, -100_000, 100_000);
@@ -783,11 +828,12 @@ describe("any-ratio deposit through MCP", () => {
     }
   });
 
-  it("warns that the move of a tiny swap through the pool is uncertain", async () => {
-    for (const [amount0, route, isWarned] of [["100000", "target", true], ["1000000", "target", false], ["100000", "elsewhere", false]] as const) {
-      const { spy } = mockWorld({ route, zeroX: ZERO_X_EMPTY });
-      const { warnings } = (await success({ ...args, amount0, swap_slippage_bps: 100 })).value.terms;
-      expect(warnings.join(" ").includes("rounding by single units")).toBe(isWarned);
+  it("calls the range's end close only when the range is what limits the price", async () => {
+    // Without a price check the end of the range takes most of the room on one side.
+    for (const [tick_lower, tick_upper, deposit_slippage_bps, isWarned] of [[-100_000, 100_000, 5, false], [-290_000, 20_000, 100, true]] as const) {
+      const { spy } = mockWorld({ pool: SIGNED, state: { ...STATE, sqrt_ratio: at(0).toString(), tick: 0 }, route: "elsewhere" });
+      const { warnings } = (await success({ ...args, pool_id: SIGNED.pool_id, tick_lower, tick_upper, deposit_slippage_bps, amount0: "0", amount1: E18.toString() })).value.terms;
+      expect(warnings.join(" ").includes("close to the end of the range")).toBe(isWarned);
       spy.mockRestore();
     }
   });

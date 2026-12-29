@@ -70,19 +70,14 @@ addition to the deposit's `worst_case_loss_bps`.
 
 ## When the swap uses the same pool
 
-An Ekubo quote states what each hop puts in and its fees. The server walks the
-pool's indexed ticks with that to estimate the price the swap leaves, sizes the
+An Ekubo quote states what each hop puts in and its fees. The server takes the
+steps of Core's swap through the pool's indexed ticks, with Core's rounding, to work out
+the price the swap leaves, sizes the
 deposit there, and centers the deposit bound on it. The move is reported and
 warned about from 1%, with what the deposit loses if trading brings the price
 back. That loss and the swap's own price impact happen without any attacker, so
 `worst_case_loss_bps` leaves them out. The bound is not widened for it: if the estimate is wrong by
 more than the bound, the plan reverts.
-
-The estimate rounds each step as Core does, but leaves out Core's stops at boundaries
-of its tick bitmap, each of which can cost a base unit or two of the input. That is
-nothing for ordinary amounts. For a swap of a few dozen units it can be more than the
-deposit tolerance, so swaps under 100,000 base units through the target pool carry a
-warning.
 
 0x names the venues it fills from but not the pools or how far it moves them. On
 a fork, a 1 ETH swap for EKUBO through 0x moved the target pool past a 1%
