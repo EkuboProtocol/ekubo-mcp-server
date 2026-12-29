@@ -146,6 +146,17 @@ describe("deposit bounds", () => {
     expect(trimToRatio({ amount0: 1n, amount1: 1n }, range)).toEqual({ amount0: 1n, amount1: 1n });
   });
 
+  it("checks limits within the compact format's precision of the exact ones", () => {
+    for (const tick of [-20_000_000, 0, 20_000, 60_000_000]) {
+      const range = { sqrtPrice: at(tick), sqrtPriceLower: at(-88_722_835), sqrtPriceUpper: at(88_722_835) };
+      const { low, high } = depositBounds({ maximum: { amount0: 10n ** 30n, amount1: 10n ** 30n }, range, toleranceBps: 100, checksPrice: true })!.checkedPrices!;
+      const expected = range.sqrtPrice ** 2n;
+      expect(high ** 2n * 10_000n).toBeLessThanOrEqual(expected * 10_100n);
+      // Under the exact limit by less than 10^-18 of the price.
+      expect(low ** 2n * 10_100n * 10n ** 18n).toBeGreaterThan(expected * 10_000n * (10n ** 18n - 1n));
+    }
+  });
+
   it("works at the ends of the price range", () => {
     for (const checksPrice of [true, false]) {
       for (const tick of [88_722_000, 88_722_835]) {

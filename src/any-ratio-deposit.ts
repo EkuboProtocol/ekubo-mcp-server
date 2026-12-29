@@ -823,6 +823,7 @@ function swapSteps(
  * AllowanceHolder takes the amount sold as a limit, so a Settler that needs less
  * for the minimum output would leave the rest approved. Ekubo's router takes
  * exactly what it is approved for, as routes that may fill in part are refused.
+ * An allowance the sender already had is theirs to keep or revoke.
  */
 function swapAllowanceCleanup(
   chainId: string,
@@ -907,7 +908,11 @@ function swapNotes(swap: FirmSwap | null): string[] {
     "The deposit is sized on swap.minimum_received; anything received above it, up to swap.expected_received, stays with the sender.",
     ...(swap.candidate.source === "0x"
       ? [
-          "amount_sold is the most 0x can take. If it takes less, the rest stays with the sender and its approval is cleared.",
+          `amount_sold is the most 0x can take. If it takes less, the rest stays with the sender.${
+            swap.prepared.approvals.length > 0
+              ? " The approval this plan makes for it is cleared after the swap."
+              : ""
+          }`,
           "0x keeps output above its quote and states no expiry here; some of its quotes last only about a minute, so simulate promptly.",
         ]
       : []),

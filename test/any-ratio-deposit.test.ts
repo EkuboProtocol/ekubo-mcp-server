@@ -741,7 +741,13 @@ describe("any-ratio deposit through MCP", () => {
     expect(describeSteps(plan)).toEqual(["approve swap", "swap", "approve swap 0", "check price", "check price", "mintAndDeposit", "refundNativeToken"]);
     expect(plan.ordered_steps[2].transaction.to).toBe(getAddress(USDC));
     expect(value.terms.notes.join(" ")).toContain("the most 0x can take");
+    expect(value.terms.notes.join(" ")).toContain("is cleared after the swap");
     expect(describeSteps((await success(args)).plan)).not.toContain("approve swap 0");
+    // An allowance the sender already had is neither touched nor said to be.
+    mockWorld({ ekubo: NO_ROUTE, zeroXExtra: { issues: { allowance: null } } });
+    const standing = await success({ ...args, amount0: "0", amount1: E18.toString(), tick_lower: 1_000, tick_upper: 40_000 });
+    expect(describeSteps(standing.plan)).toEqual(["swap", "check price", "check price", "mintAndDeposit", "refundNativeToken"]);
+    expect(standing.value.terms.notes.join(" ")).not.toContain("is cleared");
   });
 
   it("explains a revert that leaves the price within the tolerance", async () => {

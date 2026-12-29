@@ -529,7 +529,7 @@ export function depositProtectionNote({ checkedPrices }: DepositBounds) {
     checkedPrices === null
       ? "No on-chain price check is known to work for this pool, so only minimum_liquidity bounds the price, and it can leave far less room on one side than slippage_bps."
       : "The plan's two quote calls revert the whole batch unless the pool price is within price_check (Q128 square roots); they move no tokens."
-  } worst_case_loss_bps is the most of the deposit someone could take by moving the pool price that far and back, if the expected price is the market's. This caps front-running; it does not prevent it.`;
+  } worst_case_loss_bps is the most of the deposit someone could take by moving the pool price that far and back, if the expected price is the market's, before rounding to whole base units. This caps front-running; it does not prevent it.`;
 }
 
 /** The pending ownerOf read an add_liquidity plan is checked against. */

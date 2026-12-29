@@ -96,8 +96,8 @@ derived from 0x's deployer (`src/zero-x-settler.ts`), which no one else can depl
 from. That does not show that 0x still uses it: only its registry's `ownerOf(2)` and
 `prev(2)` do, and the server reads no chain state, so 0x's API is trusted to name a
 current one. The actions inside are not checked; the Settler reverts if they miss the
-minimum. It may take less than the amount, so the plan clears the swap's approval
-afterwards.
+minimum. It may take less than the amount, so the plan clears the approval
+it made for the swap. An allowance the sender already had is left as it was.
 
 Also refused: a quote that sells less than was asked or may fill in part, one whose
 minimum is not within `swap_slippage_bps`, and an Ekubo quote on a chain without the

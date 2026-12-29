@@ -39,6 +39,10 @@ low  = isqrt(s² · 10000 / (10000 + bps))
 high = isqrt(s² · (10000 + bps) / 10000)     both rounded to Core's compact format
 ```
 
+That format has 62 significant bits or more and rounds down, so `low` can be under the
+exact quotient by less than 10⁻¹⁴ bps. It is left so, as the interface checks the same
+limits.
+
 Liquidity is computed exactly as the contract does, which floors
 `lower · upper / 2^128` before dividing for token0. The SDK's
 `maxLiquidityForTokenAmounts` floors later and can be one unit higher; as a floor,
@@ -102,8 +106,8 @@ position is worth at `s`, as a share of the value put in. At 1%:
 | ±0.5% | 12.5 bps | 12.5 bps |
 | 0.3% above the price, both tokens given | 248 bps | 0 (token1 is not sent) |
 
-Rounding to whole base units is not included, which only shows with amounts of a few
-thousand units. It grows with the square of the tolerance and as the range narrows, and never
+Rounding to whole base units is not included: up to a unit of each token, which shows
+with small amounts. It grows with the square of the tolerance and as the range narrows, and never
 exceeds the tolerance.
 
 ## Atomic batches
