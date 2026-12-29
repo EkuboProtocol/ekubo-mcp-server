@@ -38,7 +38,8 @@ tolerances, calls paid quote providers, and must not be run step by step.
    price after fees and impact, and what an Ekubo route puts through the target
    pool.
 3. Size the swap again with both, then get firm quotes at that size.
-4. Take the firm quote with the highest **minimum** output. Size the deposit on
+4. Take the firm quote with the highest **minimum** output among those that leave
+   something to deposit at the price their swap moves the pool to. Size the deposit on
    that minimum. Whatever arrives above it stays with the sender, except that 0x
    keeps output above its own quote.
 

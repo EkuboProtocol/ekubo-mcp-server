@@ -18,6 +18,7 @@ import {
   type PriceFraction,
   type RangePrices,
   type RatioSwap,
+  type PoolSnapshot,
   settleRatioSwap,
   sqrtPriceAfterInputs,
   swapPrice,
@@ -103,7 +104,7 @@ interface Validated {
 interface TargetPool {
   poolId: string;
   poolKey: { token0: Address; token1: Address; config: Hex };
-  decodedConfig: unknown;
+  decodedConfig: ReturnType<typeof decodePoolConfig>;
   sqrtPrice: bigint;
   tick: number;
   liquidity: bigint;
@@ -598,7 +599,7 @@ function poolEffectReader(
   pool: TargetPool,
   fetcher: Fetcher,
 ) {
-  let ticks: Promise<TickChange[] | null> | undefined;
+  let snapshots: Promise<PoolSnapshot | null> | undefined;
   const unmoved = (usesPool: PoolEffect["usesPool"]): PoolEffect => ({
     usesPool,
     sqrtPrice: pool.sqrtPrice,
@@ -611,15 +612,9 @@ function poolEffectReader(
     const inputs = readableRouteInputs(candidate.raw as EvmQuoterQuote, pool);
     if (inputs === null) return unmoved("yes");
     if (inputs.length === 0) return unmoved("no");
-    ticks ??= poolTicks(env, input, pool, fetcher);
-    const known = await ticks;
-    if (known === null) return unmoved("yes");
-    const snapshot = {
-      sqrtPrice: pool.sqrtPrice,
-      tick: pool.tick,
-      liquidity: pool.liquidity,
-      ticks: known,
-    };
+    snapshots ??= poolSnapshot(env, input, pool, fetcher);
+    const snapshot = await snapshots;
+    if (snapshot === null) return unmoved("yes");
     const priceAtShare = (part: bigint, whole: bigint) =>
       sqrtPriceAfterInputs(
         snapshot,
@@ -635,9 +630,32 @@ function poolEffectReader(
   };
 }
 
-interface TickChange {
-  tick: number;
-  delta: bigint;
+type TickChange = PoolSnapshot["ticks"][number];
+
+/** Null when the pool's liquidity by tick cannot be had. */
+async function poolSnapshot(
+  env: Env,
+  input: Validated,
+  pool: TargetPool,
+  fetcher: Fetcher,
+): Promise<PoolSnapshot | null> {
+  const { sqrtPrice, tick, liquidity, decodedConfig } = pool;
+  if (decodedConfig.pool_type === "concentrated") {
+    const ticks = await poolTicks(env, input, pool, fetcher);
+    return ticks && { sqrtPrice, tick, liquidity, ticks };
+  }
+  // Every position has the pool's one range, which the input was checked to be.
+  // Core stores all the liquidity whatever the price, and uses it only inside.
+  const { tickLower: lower, tickUpper: upper } = input;
+  return {
+    sqrtPrice,
+    tick,
+    liquidity: tick >= lower && tick < upper ? liquidity : 0n,
+    ticks: [
+      { tick: lower, delta: liquidity },
+      { tick: upper, delta: -liquidity },
+    ],
+  };
 }
 
 /**

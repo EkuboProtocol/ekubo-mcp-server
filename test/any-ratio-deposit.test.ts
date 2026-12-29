@@ -734,6 +734,31 @@ describe("any-ratio deposit through MCP", () => {
     }
   });
 
+  it("counts a stableswap pool's liquidity once when a swap brings the price back into its range", async () => {
+    // Core keeps the pool's liquidity stored outside the range, where none is in use.
+    const width = 88_722_835 >> 15;
+    const pool = derivePoolId({ token0: NATIVE, token1: USDC, extension: NATIVE, fee: "0", stableswapParams: { centerTick: 0, amplification: 15 } }) as ReturnType<typeof keyFor>;
+    for (const [edge, outside, inside, amounts] of [
+      [-width, -width - 1, -width, { amount0: "0", amount1: "1000000000" }],
+      [width, width, width - 1, { amount0: "1000000000", amount1: "0" }],
+    ] as const) {
+      const terms = async (tick: number) => {
+        const { spy, requested } = mockWorld({ pool, state: { sqrt_ratio: at(edge).toString(), tick, liquidity: "1000000000000" }, zeroX: ZERO_X_EMPTY });
+        const { value } = await success({ ...args, ...amounts, pool_id: pool.pool_id, tick_lower: -width, tick_upper: width });
+        expect(requested.some((url) => url.pathname.endsWith("/liquidity"))).toBe(false);
+        spy.mockRestore();
+        return value.terms;
+      };
+      const [entering, within] = [await terms(outside), await terms(inside)];
+      // Core's curve: the price moves by the input over the liquidity.
+      const sold = BigInt(entering.swap.amount_sold) - BigInt(entering.swap.amount_sold) / 1_000n;
+      const moved = Math.abs(entering.pool_price.expected_move_from_swap_bps);
+      expect(moved).toBeCloseTo((Number(sold) / 1e12) * 2 * 10_000, 0);
+      expect(entering.pool_price).toEqual(within.pool_price);
+      expect(entering.deposit).toEqual(within.deposit);
+    }
+  });
+
   it("passes over a better swap whose price move leaves nothing to deposit", async () => {
     // Entirely in token1's hands, and the range needs token0 only. Ekubo's firm
     // swap pays more, but takes the pool into the range, where both are needed.
