@@ -150,6 +150,13 @@ const NOTABLE_BPS = 100;
 /** Less accepted price movement than this and ordinary trading can revert it. */
 const TIGHT_BPS = 10;
 
+/**
+ * Core also stops at boundaries of its tick bitmap and rounds the amount and
+ * the fee at each. The estimate leaves those stops out: from this many base
+ * units on, a unit or two per stop is a fraction of a basis point.
+ */
+const TINY_SWAP = 100_000n;
+
 const NOTHING_TO_DEPOSIT =
   "These amounts give no liquidity in this range within deposit_slippage_bps (too few base units to hold that tolerance), or more than a pool can hold. Use other amounts or a different range.";
 
@@ -1094,6 +1101,7 @@ function warnings(
         ]
       : []),
     ...unknownMoveWarning(swap?.effect),
+    ...tinySwapWarning(swap),
     ...leftoverWarning(prepared),
     ...(isTight
       ? [
@@ -1117,6 +1125,14 @@ function leftoverWarning({ input, swap, range, terms }: Prepared): string[] {
     : [
         `About ${leftBps} bps of the value is expected to stay in the wallet undeposited. See expected_left_with_sender.`,
       ];
+}
+
+function tinySwapWarning(swap: FirmSwap | null): string[] {
+  return swap?.effect.estimated && swap.plan.amount < TINY_SWAP
+    ? [
+        `The swap is only ${swap.plan.amount} base units. Core's rounding by single units can then move the pool's price further from the estimate than the deposit tolerance, and the whole plan reverts. A larger amount avoids it.`,
+      ]
+    : [];
 }
 
 function unknownMoveWarning(effect: PoolEffect | undefined): string[] {

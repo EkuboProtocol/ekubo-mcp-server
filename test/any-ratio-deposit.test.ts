@@ -783,6 +783,15 @@ describe("any-ratio deposit through MCP", () => {
     }
   });
 
+  it("warns that the move of a tiny swap through the pool is uncertain", async () => {
+    for (const [amount0, route, isWarned] of [["100000", "target", true], ["1000000", "target", false], ["100000", "elsewhere", false]] as const) {
+      const { spy } = mockWorld({ route, zeroX: ZERO_X_EMPTY });
+      const { warnings } = (await success({ ...args, amount0, swap_slippage_bps: 100 })).value.terms;
+      expect(warnings.join(" ").includes("rounding by single units")).toBe(isWarned);
+      spy.mockRestore();
+    }
+  });
+
   it("passes over a better swap whose price move leaves nothing to deposit", async () => {
     // Entirely in token1's hands, and the range needs token0 only. Ekubo's firm
     // swap pays more, but takes the pool into the range, where both are needed.
