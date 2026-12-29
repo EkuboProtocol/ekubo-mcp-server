@@ -62,7 +62,8 @@ moves, the interface starts at 1%. Take the user's own number all the same.
 
 The deposit bound is the one `prepare_lp_position_deposit` uses: the same maxima and
 expected price give the same calls. It assumes the expected pool price is the market's;
-`above_swap_price_bps` shows whether it is.
+`above_swap_price_bps` is a warning sign, not proof: it compares the pool with the
+swap's own price, which includes the swap's fees and impact.
 
 Front-running the swap can cost up to `swap_slippage_bps` of its output, in
 addition to the deposit's `worst_case_loss_bps`.

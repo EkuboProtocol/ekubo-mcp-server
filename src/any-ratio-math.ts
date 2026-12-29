@@ -1,6 +1,4 @@
 import {
-  nextSqrtRatioFromAmount0,
-  nextSqrtRatioFromAmount1,
   toSqrtRatio,
 } from "@ekubo/sdk";
 
@@ -246,28 +244,59 @@ function nextTick({ ticks, tick: current }: PoolSnapshot, isUpward: boolean) {
     : ticks.filter(({ tick }) => tick <= current).at(-1);
 }
 
+/** Core's `toSqrtRatio` and back: the price as its compact format holds it. */
+function compact(price: bigint, isUp: boolean): bigint | null {
+  for (const [bits, dropped] of [[96n, 2n], [128n, 34n], [160n, 66n], [192n, 98n]] as const) {
+    const rounded = price + (isUp ? (1n << dropped) - 1n : 0n);
+    if (rounded < 1n << bits) return (rounded >> dropped) << dropped;
+  }
+  return null;
+}
+
+/**
+ * Core's `nextSqrtRatioFromAmount0` and `nextSqrtRatioFromAmount1` for an
+ * input. The SDK keeps a fraction of token0's denominator that Core drops, which
+ * is worth many basis points where the pool holds few units of token0.
+ */
+function priceAfterInput(
+  { sqrtPrice, liquidity }: Pick<PoolSnapshot, "sqrtPrice" | "liquidity">,
+  { isToken1, amount }: PoolInput,
+): bigint | null {
+  if (amount === 0n) return sqrtPrice;
+  const scaled = liquidity * Q128;
+  return isToken1
+    ? compact(sqrtPrice + (amount * Q128) / liquidity, false)
+    : compact(dividedUp(scaled, scaled / sqrtPrice + amount), true);
+}
+
+function isBefore(
+  limit: bigint,
+  price: bigint | null,
+  isUpward: boolean,
+): price is bigint {
+  return price !== null && (isUpward ? price < limit : price > limit);
+}
+
 function applyInput(pool: PoolSnapshot, input: PoolInput): boolean {
+  const { isToken1 } = input;
   let remaining = input.amount;
   while (remaining > 0n) {
-    const next = nextTick(pool, input.isToken1);
+    const next = nextTick(pool, isToken1);
     if (next === undefined) return false;
     const limit = toSqrtRatio(next.tick, "evm");
-    const capacity = input.isToken1
-      ? amount1For(pool.liquidity, pool.sqrtPrice, limit)
-      : amount0For(pool.liquidity, limit, pool.sqrtPrice);
-    if (remaining < capacity) {
-      const move = input.isToken1
-        ? nextSqrtRatioFromAmount1
-        : nextSqrtRatioFromAmount0;
-      const reached = move(pool.sqrtPrice, pool.liquidity, remaining);
-      if (reached === null) return false;
-      pool.sqrtPrice = reached;
-      return true;
+    if (pool.liquidity > 0n) {
+      const reached = priceAfterInput(pool, { isToken1, amount: remaining });
+      if (isBefore(limit, reached, isToken1)) {
+        pool.sqrtPrice = reached;
+        return true;
+      }
+      remaining -= isToken1
+        ? amount1For(pool.liquidity, pool.sqrtPrice, limit)
+        : amount0For(pool.liquidity, limit, pool.sqrtPrice);
     }
-    remaining -= capacity;
     pool.sqrtPrice = limit;
-    pool.tick = input.isToken1 ? next.tick : next.tick - 1;
-    pool.liquidity += input.isToken1 ? next.delta : -next.delta;
+    pool.tick = isToken1 ? next.tick : next.tick - 1;
+    pool.liquidity += isToken1 ? next.delta : -next.delta;
     if (pool.liquidity < 0n) return false;
   }
   return true;
