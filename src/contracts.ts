@@ -75,8 +75,16 @@ const YUL_ROUTER_CHAIN_IDS = new Set([
   "11155420",
 ]);
 
-export function hasYulRouter(chainId: string): boolean {
-  return YUL_ROUTER_CHAIN_IDS.has(chainId);
+/**
+ * MegaETH and its testnet have not activated EIP-7939. Core's swaps use its CLZ
+ * opcode, so every swap and quote reverts there, while deposits and withdrawals
+ * work (checked by eth_call on 2026-12-28).
+ */
+const CHAINS_WITHOUT_SWAPS = new Set(["4326", "6343"]);
+
+/** Whether a call to the Yul router can swap or quote on this chain. */
+export function canUseYulRouter(chainId: string): boolean {
+  return YUL_ROUTER_CHAIN_IDS.has(chainId) && !CHAINS_WITHOUT_SWAPS.has(chainId);
 }
 
 // evm-contracts v3.2.0 rebuilt the managers with a newer Solidity compiler,
@@ -116,6 +124,18 @@ export const ORDERS_V3_ADDRESSES = [
 
 export function positionsV3Address(chainId: string): Address {
   return preferredDeployment(chainId, POSITIONS_V3_ADDRESSES);
+}
+
+/**
+ * Whether the catalog has a v3 Positions manager on this chain. Without one,
+ * `positionsV3Address` still names an address, and sending native tokens to an
+ * address without code succeeds and loses them.
+ */
+export function hasPositionsV3(chainId: string): boolean {
+  const deployed = catalog.chains[chainId] ?? {};
+  return POSITIONS_V3_ADDRESSES.some((address) =>
+    Object.hasOwn(deployed, address),
+  );
 }
 
 export function ordersV3Address(chainId: string): Address {

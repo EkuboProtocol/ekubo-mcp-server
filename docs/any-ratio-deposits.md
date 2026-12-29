@@ -97,11 +97,13 @@ from. That does not show that 0x still uses it: only its registry's `ownerOf(2)`
 `prev(2)` do, and the server reads no chain state, so 0x's API is trusted to name a
 current one. The actions inside are not checked; the Settler reverts if they miss the
 minimum. It may take less than the amount, so the plan clears the approval
-it made for the swap. An allowance the sender already had is left as it was.
+it made for the swap. An allowance the sender already had is left as
+it was if it is large enough, as the plan then makes none. A smaller one is replaced and
+cleared.
 
 Also refused: a quote that sells less than was asked or may fill in part, one whose
-minimum is not within `swap_slippage_bps`, and an Ekubo quote on a chain without the
-router. A refused quote is reported in `unavailable_sources` and the other provider is
+minimum is not within `swap_slippage_bps`, and an Ekubo quote on a chain where the
+router cannot swap. A refused quote is reported in `unavailable_sources` and the other provider is
 used.
 
 ## Not supported

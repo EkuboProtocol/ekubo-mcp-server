@@ -634,6 +634,30 @@ describe("any-ratio deposit through MCP", () => {
     expect(value.terms.swap.unavailable_sources[0].message).toContain("instead of the");
   });
 
+  it("checks no price where the router cannot quote, in either tool", async () => {
+    mockWorld();
+    const { amount0: max_amount0, swap_slippage_bps: _s, amount1: _1, deposit_slippage_bps: slippage_bps, ...rest } = { ...args, chain_id: "4326" };
+    const anyRatio = await success({ ...args, chain_id: "4326", amount1: E18.toString() });
+    expect(anyRatio.value.terms.deposit.price_check).toBeNull();
+    expect(describeSteps(anyRatio.plan)).not.toContain("check price");
+    const exact = content(await rpc("tools/call", { name: "prepare_lp_position_deposit", arguments: { ...rest, max_amount0, max_amount1: max_amount0, slippage_bps } }));
+    expect(exact.liquidity_protection.price_check).toBeNull();
+    expect(exact.liquidity_protection.minimum_liquidity).toBe(anyRatio.value.terms.deposit.minimum_liquidity);
+  });
+
+  it("prepares nothing on a chain without the Positions contract", async () => {
+    // The calls would succeed at an empty address and leave the native token there.
+    const { spy } = mockWorld();
+    expect(content(await failure({ ...args, chain_id: "43114" })).error.code).toBe("unsupported_chain");
+    const { token0, token1, config } = TARGET.pool_key;
+    const exact = await rpc("tools/call", { name: "prepare_lp_position_deposit", arguments: {
+      chain_id: "43114", sender: OWNER, core_address: CORE, pool_initialized: false, pool_key: { token0, token1, config }, initial_tick: 0,
+      tick_lower: 0, tick_upper: 10_000, max_amount0: E18.toString(), max_amount1: "0", slippage_bps: 100,
+    } });
+    expect(content(exact).error.code).toBe("unsupported_chain");
+    expect(spy).not.toHaveBeenCalled();
+  });
+
   it("refuses a native 0x sale that could also pull a token", async () => {
     for (const tamper of [() => ({ token: DAI, amount: 100n, value: E18 / 2n }), ({ amount }: Json) => ({ token: DAI, value: amount })]) {
       const { spy } = mockWorld({ ekubo: NO_ROUTE, zeroX: 1_000_000, tamper });
@@ -644,9 +668,11 @@ describe("any-ratio deposit through MCP", () => {
 
   it("refuses quotes that cannot fund the deposit", async () => {
     const refusal = async (input: Json) => JSON.stringify(content(await failure(input)).error.details);
-    // The router's address has no code there, so calling it swaps nothing.
-    mockWorld({ route: "elsewhere" });
-    expect(await refusal({ ...args, chain_id: "300" })).toContain("needs a router this chain does not have");
+    // zkSync Sepolia has no router; on MegaETH its swaps and quotes revert.
+    for (const chain_id of ["300", "4326"]) {
+      mockWorld({ route: "elsewhere" });
+      expect(await refusal({ ...args, chain_id })).toContain("cannot swap on this chain");
+    }
     for (const ekuboPartial of [true, 1, "true", "false"]) {
       mockWorld({ route: "elsewhere", ekuboPartial, zeroX: ZERO_X_EMPTY });
       expect(await refusal({ ...args, amount0: "0", amount1: E18.toString() })).toContain("may sell only part");

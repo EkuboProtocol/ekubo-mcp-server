@@ -71,7 +71,9 @@ then reverts as soon as the price enters it. `maximum_amount0` and `maximum_amou
 in the result are what the plan can take.
 
 **Without price checks.** The check is used for pools with no extension, TWAMM,
-Oracle, BoostedFees and MEVCapture, on chains with the router. Extensions that need
+Oracle, BoostedFees and MEVCapture, on chains with the router. On
+MegaETH the router has code but every swap and quote reverts, as the chain lacks an
+opcode Core's swaps use, so it counts as a chain without one. Extensions that need
 a signature for every swap, such as Fynd, would make it always revert, and unknown
 ones might. There the maxima are trimmed to the ratio at `s` and `minLiquidity` is
 the *larger* liquidity of the two edges plus one unit, ignoring an edge past the end of
@@ -90,6 +92,8 @@ computed from. That is why `prepare_lp_position_deposit_any_ratio` takes these p
 too: what its swap delivers above the minimum stays in the wallet, out of the
 deposit's reach. (The interface refuses this on Starknet, where the positions
 contract deposits whatever arrived. This server prepares no Starknet deposits.)
+
+Neither tool prepares a deposit on a chain where Positions is not known to be deployed.
 
 ## Worst-case loss
 

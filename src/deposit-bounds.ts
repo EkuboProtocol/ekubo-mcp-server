@@ -21,7 +21,7 @@ import {
   type RangePrices,
   smaller,
 } from "./any-ratio-math.js";
-import { hasYulRouter } from "./contracts.js";
+import { canUseYulRouter } from "./contracts.js";
 import type { PreparedTransaction } from "./execution-plan.js";
 import { decodePoolConfig } from "./pools.js";
 import {
@@ -52,7 +52,7 @@ export const PRICE_CHECK_ERRORS_ABI = [
 ] as const;
 
 function priceCheckHopType(chainId: string, config: Hex) {
-  if (!hasYulRouter(chainId)) return undefined;
+  if (!canUseYulRouter(chainId)) return undefined;
   return CHECKABLE_EXTENSIONS.get(
     decodePoolConfig(config).extension.toLowerCase(),
   );

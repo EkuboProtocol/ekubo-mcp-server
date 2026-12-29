@@ -21,7 +21,7 @@ import {
   functionReadCall,
   readCallsBundle,
 } from "./abi-decode.js";
-import { positionsV3Address } from "./contracts.js";
+import { hasPositionsV3, positionsV3Address } from "./contracts.js";
 import {
   canCheckPoolPrice,
   type DepositBounds,
@@ -562,6 +562,16 @@ export function positionOwnerValidation(
   };
 }
 
+/** Refuses chains where the deposit's calls would go to an empty address. */
+export function assertPositionsDeployed(chainId: string) {
+  if (!hasPositionsV3(chainId)) {
+    throw new ServiceError(
+      "unsupported_chain",
+      `Ekubo's v3 Positions contract is not known to be deployed on chain ${chainId}, so nothing can be deposited there`,
+    );
+  }
+}
+
 /** Core's `stableswapActiveLiquidityTickRange`, also for full-range pools. */
 function requiredBounds({
   center_tick: center,
@@ -624,6 +634,7 @@ export async function prepareLpPositionDeposit(
   },
   fetcher: Fetcher = fetch,
 ) {
+  assertPositionsDeployed(input.chainId);
   const sender = normalizeAddress(input.sender);
   const coreAddress = normalizeAddress(input.coreAddress);
   if (coreAddress !== V3_CORE_ADDRESS) {

@@ -22,7 +22,7 @@ import {
   sqrtPriceAfterInputs,
   swapPrice,
 } from "./any-ratio-math.js";
-import { hasYulRouter, positionsV3Address } from "./contracts.js";
+import { canUseYulRouter, positionsV3Address } from "./contracts.js";
 import {
   canCheckPoolPrice,
   type DepositBounds,
@@ -50,6 +50,7 @@ import {
 import {
   assertLiquidityExtensionActive,
   assertPoolBounds,
+  assertPositionsDeployed,
   DEPOSIT_FAILURE_POLICY,
   depositProtection,
   depositProtectionNote,
@@ -210,6 +211,7 @@ function validateInput(input: AnyRatioDepositInput): Validated {
       "core_address must be the v3 Core returned by get_position_pool_candidates",
     );
   }
+  assertPositionsDeployed(input.chainId);
   validateBounds(input.tickLower, input.tickUpper);
   const amounts = {
     amount0: uint128(input.amount0, "amount0"),
@@ -457,8 +459,8 @@ function unusableQuote(
     return `sells ${amountIn} base units instead of the ${plan.amount} asked for`;
   }
   if (source !== "ekubo") return null;
-  // A call to an address without code succeeds and swaps nothing.
-  if (!hasYulRouter(chainId)) return "needs a router this chain does not have";
+  // Without code at its address the call would succeed and swap nothing.
+  if (!canUseYulRouter(chainId)) return "needs Ekubo's router, which cannot swap on this chain";
   return allowsPartialFill(raw as EvmQuoterQuote)
     ? "may sell only part of the amount"
     : null;
