@@ -4,6 +4,7 @@ import {
   POSITIONS_V2_WITHDRAW_ABI,
   POSITIONS_V3_WITHDRAW_ABI,
 } from "../src/liquidity.js";
+import { YUL_ROUTER_ABI } from "../src/yul-router.js";
 
 const HARVESTED_ABI = parseAbi([
   "function agreeToClaimConditions(address account,bytes signature)",
@@ -41,6 +42,7 @@ export const ALL_ABI = [
   ...POSITIONS_DEPOSIT_ABI,
   ...POSITIONS_V2_WITHDRAW_ABI,
   ...POSITIONS_V3_WITHDRAW_ABI,
+  ...YUL_ROUTER_ABI,
 ];
 
 // biome-ignore lint/suspicious/noExplicitAny: test helpers accept any prepared result

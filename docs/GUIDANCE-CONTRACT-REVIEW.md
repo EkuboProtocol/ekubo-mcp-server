@@ -20,7 +20,7 @@ Scope: Ekubo MCP initialize instructions, tools/list (including parameter descri
 - Exact amounts and provider precision limits remain unchanged; tolerance preferences do not override provider limits.
 - Simulation, owner authorization, policy denial, account isolation and uncertain-broadcast reconciliation remain independent boundaries.
 - Jurisdiction, issuer eligibility and unknown-asset holds remain unchanged; user preferences do not waive them.
-- LP measured balances after settled swaps remain required because they protect actual transaction semantics, not merely a preferred conversational sequence.
+- LP measured balances after settled swaps remain required because they protect actual transaction semantics, not merely a preferred conversational sequence. The one exception is `prepare_lp_position_deposit_any_ratio`: its swap and deposit are one atomic batch, and the server checks that the swap calldata enforces the minimum the deposit is sized on.
 - Protocol discovery remains direct/no-proxy where this server does not implement an upstream client; required deployment allowlists and guarded routes are unchanged.
 
 ## Verification boundary

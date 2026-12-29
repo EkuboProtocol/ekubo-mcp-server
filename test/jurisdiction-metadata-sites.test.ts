@@ -8,6 +8,7 @@ import { readdirSync, readFileSync } from "node:fs";
  * update this list in review.
  */
 const ATTACHED = [
+  "any-ratio-deposit.ts anyRatioJurisdiction quoteJurisdiction",
   "core.ts swapJurisdiction quoteJurisdiction",
   "curve-prepare.ts curveJurisdiction quoteJurisdiction",
   "fix-price.ts prepareFixPoolPrice quoteJurisdiction",

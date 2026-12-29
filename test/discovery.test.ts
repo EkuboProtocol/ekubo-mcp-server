@@ -255,6 +255,7 @@ describe("Worker discovery", () => {
       "get_position",
       "get_position_pool_candidates",
       "prepare_lp_position_deposit",
+      "prepare_lp_position_deposit_any_ratio",
       "prepare_lp_position_earnings_claim",
       "prepare_lp_position_withdraw",
       "prepare_wrap_unwrap",

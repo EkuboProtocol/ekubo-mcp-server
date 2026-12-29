@@ -201,6 +201,16 @@ describe("pricing an MCP body", () => {
     });
   });
 
+  it("charges an any-ratio deposit for both of its quote rounds", () => {
+    const name = "prepare_lp_position_deposit_any_ratio";
+    expect(toolCost(name)).toBeGreaterThanOrEqual(2 * toolCost("get_quotes_with_plans"));
+    expect(toolCost(name)).toBeLessThanOrEqual(MAX_UNITS_PER_REQUEST);
+    expect(chargeForMcpBody(JSON.stringify(toolCall(name)))).toMatchObject({
+      ok: true,
+      charge: { units: toolCost(name), meteredCalls: 2 },
+    });
+  });
+
   it("refuses a batch longer than the cap", () => {
     const batch = Array.from({ length: MAX_BATCH_LENGTH + 1 }, (_, index) =>
       toolCall("get_token", index),

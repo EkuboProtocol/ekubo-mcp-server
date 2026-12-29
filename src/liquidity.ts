@@ -1,8 +1,9 @@
 import {
+  EVM_MAX_SQRT_RATIO,
   EVM_MAX_TICK,
+  EVM_MIN_SQRT_RATIO,
   EVM_MIN_TICK,
   fixedSqrtRatioToFloat,
-  maxLiquidityForTokenAmounts,
   MAX_U128,
   toSqrtRatio,
 } from "@ekubo/sdk";
@@ -22,17 +23,31 @@ import {
   functionReadCall,
   readCallsBundle,
 } from "./abi-decode.js";
-import { positionsV3Address } from "./contracts.js";
+import {
+  deployedPositionsV3,
+  hasPositionsV3,
+  positionsV3Address,
+} from "./contracts.js";
+import {
+  canCheckPoolPrice,
+  type DepositBounds,
+  depositBounds,
+  PRICE_CHECK_ERRORS_ABI,
+  priceCheckTransactions,
+  withoutUnusedToken,
+} from "./deposit-bounds.js";
 import { isRetiredLiquidityExtension } from "./retired-extensions.js";
 import { type Env, getTokens, ServiceError } from "./core.js";
 import { quoteJurisdiction } from "./token-restrictions.js";
 import {
   executionPlan,
   executionPlanFromSteps,
+  type ExecutionPlanStepInput,
   type PreparedTransaction,
+  type SimulationFailurePolicy,
   transactionIdentity,
 } from "./execution-plan.js";
-import { decodePoolConfig, derivePoolId, getPool } from "./pools.js";
+import { decodePoolConfig, derivePoolId, getPool, uint256 } from "./pools.js";
 import {
   buildPositionStateReadPlan,
   isStonxLpExtension,
@@ -42,11 +57,12 @@ import {
   positionTokenIdentifiers,
 } from "./position-state.js";
 import { getOwnedIndexedPosition } from "./positions.js";
+import { settleOrdersTransaction } from "./twamm.js";
 
 type Fetcher = typeof fetch;
 
 const NATIVE_TOKEN = getAddress("0x0000000000000000000000000000000000000000");
-const V3_CORE_ADDRESS = getAddress(
+export const V3_CORE_ADDRESS = getAddress(
   "0x00000000000014aA86C5d3c41765bb24e11bd701",
 );
 const POOL_KEY_COMPONENTS = [
@@ -374,7 +390,7 @@ export function preparePoolInitialization(input: {
   };
 }
 
-function assertLiquidityExtensionActive(chainId: string, config: Hex) {
+export function assertLiquidityExtensionActive(chainId: string, config: Hex) {
   const { extension } = decodePoolConfig(config);
   if (isStonxLpExtension(chainId, extension)) {
     throw unsupportedStonxLp("pool_key.config");
@@ -383,6 +399,279 @@ function assertLiquidityExtensionActive(chainId: string, config: Hex) {
     throw new ServiceError(
       "retired_extension",
       "pool_key.config uses retired Ethereum MEVCapture v2.1. Choose an ordinary or MEVCapture v1 pool for initialization or deposits; existing positions remain readable, collectible and withdrawable.",
+    );
+  }
+}
+
+type DepositPoolKey = { token0: Address; token1: Address; config: Hex };
+
+/** What to do when simulating or executing a deposit plan fails. */
+export const DEPOSIT_FAILURE_POLICY: SimulationFailurePolicy = {
+  rpc_error: {
+    action: "retry_same_plan",
+    instruction:
+      "The RPC or simulation service failed, not the plan. Retry it once the service recovers.",
+  },
+  execution_reverted: {
+    action: "reprepare_plan",
+    instruction:
+      "Decode the revert. SqrtRatioLimitWrongDirection or DepositFailedDueToSlippage means the pool price left the tolerance, or moved where these amounts give less than minimum_liquidity; the batch is atomic, so nothing was deposited. Prepare again with the same tolerance; only the user can widen it. For any other revert, check balances and ownership first.",
+  },
+  simulation_setup_error: {
+    action: "user_review",
+    instruction:
+      "Check the wallet, network and simulation environment before preparing again.",
+  },
+};
+
+/**
+ * Every step that puts bounded amounts into a range: approvals, an optional
+ * pool initialization, the settling of a TWAMM pool's due orders, the price
+ * checks, the deposit, the native refund and the allowance cleanup. An omitted tokenId mints.
+ *
+ * One step per Positions call rather than a `multicall` payload. A wallet
+ * cannot police an opaque `bytes[]`, so nesting would reduce the whole
+ * deposit to a single allowlisted target; separate steps are each decoded and
+ * authorized. `refundNativeToken` still returns the unspent remainder because
+ * the batch is atomic and the contract sweeps its own balance either way.
+ */
+export function positionsDepositSteps(input: {
+  chainId: string;
+  positionsAddress: Address;
+  tokenId: bigint | undefined;
+  poolKey: DepositPoolKey;
+  tickLower: number;
+  tickUpper: number;
+  bounds: DepositBounds;
+  initializeCall?: Hex | null;
+}): ExecutionPlanStepInput[] {
+  const { chainId, positionsAddress, poolKey, bounds } = input;
+  const { amount0, amount1 } = bounds.maximum;
+  const shared = [
+    poolKey,
+    input.tickLower,
+    input.tickUpper,
+    amount0,
+    amount1,
+    bounds.minimumLiquidity,
+  ] as const;
+  const depositCall =
+    input.tokenId === undefined
+      ? encodeFunctionData({
+          abi: POSITIONS_DEPOSIT_ABI,
+          functionName: "mintAndDeposit",
+          args: shared,
+        })
+      : encodeFunctionData({
+          abi: POSITIONS_DEPOSIT_ABI,
+          functionName: "deposit",
+          args: [input.tokenId, ...shared],
+        });
+  const sides = [
+    { token: poolKey.token0, amount: amount0 },
+    { token: poolKey.token1, amount: amount1 },
+  ].filter(({ amount }) => amount > 0n);
+  const nativeValue =
+    sides.find(({ token }) => token === NATIVE_TOKEN)?.amount ?? 0n;
+  const erc20Sides = sides.filter(({ token }) => token !== NATIVE_TOKEN);
+  const approve = (kind: "approval" | "allowance_cleanup") =>
+    erc20Sides.map(({ token, amount }) => ({
+      kind,
+      transaction: erc20Approval(
+        chainId,
+        token,
+        positionsAddress,
+        kind === "approval" ? amount : 0n,
+      ).transaction,
+    }));
+  const call = (data: Hex, value = 0n) => ({
+    kind: "execution" as const,
+    transaction: {
+      chain_id: chainId,
+      to: positionsAddress,
+      data,
+      value: value.toString(),
+    },
+    revertDecode: errorResultDecodePlan(POSITIONS_DEPOSIT_ABI),
+  });
+  const refundCall = encodeFunctionData({
+    abi: POSITIONS_DEPOSIT_ABI,
+    functionName: "refundNativeToken",
+  });
+  // Positions sizes the deposit before the extension settles its due orders,
+  // so any move they make would put one side over its maximum. The checks
+  // settle them too, but undo it.
+  const settleOrders = settleOrdersTransaction(chainId, poolKey);
+  return [
+    ...approve("approval"),
+    ...(input.initializeCall == null ? [] : [call(input.initializeCall)]),
+    ...(settleOrders === null
+      ? []
+      : [{ kind: "execution" as const, transaction: settleOrders }]),
+    ...priceCheckTransactions({
+      chainId,
+      poolKey,
+      checkedPrices: bounds.checkedPrices,
+    }).map((transaction) => ({
+      kind: "execution" as const,
+      transaction,
+      revertDecode: errorResultDecodePlan(PRICE_CHECK_ERRORS_ABI),
+    })),
+    call(depositCall, nativeValue),
+    ...(nativeValue === 0n ? [] : [call(refundCall)]),
+    ...approve("allowance_cleanup"),
+  ];
+}
+
+/** The bounds as both deposit tools report them. */
+export function depositProtection(bounds: DepositBounds) {
+  const { checkedPrices } = bounds;
+  return {
+    minimum_liquidity: bounds.minimumLiquidity.toString(),
+    price_check: checkedPrices && {
+      minimum_sqrt_ratio: checkedPrices.low.toString(),
+      maximum_sqrt_ratio: checkedPrices.high.toString(),
+    },
+    accepted_pool_price_move_bps: bounds.acceptedMoveBps,
+    worst_case_loss_bps: bounds.worstCaseLossBps,
+  };
+}
+
+/** What the reported bounds mean, for the kind of protection in the plan. */
+export function depositProtectionNote({ checkedPrices }: DepositBounds) {
+  return `${
+    checkedPrices === null
+      ? "No on-chain price check is known to work for this pool, so only minimum_liquidity bounds the price, and it can leave far less room on one side than slippage_bps."
+      : "The plan's two quote calls revert the whole batch unless the pool price is within price_check (Q128 square roots); they move no tokens."
+  } worst_case_loss_bps is the most of the deposit someone could take by moving the pool price that far and back, if the expected price is the market's, before rounding to whole base units. This caps front-running; it does not prevent it.`;
+}
+
+/** The pending ownerOf read an add_liquidity plan is checked against. */
+export function positionOwnerValidation(
+  chainId: string,
+  positionsAddress: Address,
+  sender: Address,
+  tokenId: bigint | undefined,
+) {
+  if (tokenId === undefined) return null;
+  return {
+    status: "not_executed",
+    expected_owner: sender,
+    decode_as: "address",
+    read_calls: readCallsBundle({
+      chainId,
+      calls: [
+        functionReadCall({
+          id: `ekubo-lp-owner-${tokenId}`,
+          to: positionsAddress,
+          data: encodeFunctionData({
+            abi: OWNER_OF_ABI,
+            functionName: "ownerOf",
+            args: [tokenId],
+          }),
+          abi: OWNER_OF_ABI,
+          functionName: "ownerOf",
+        }),
+      ],
+    }),
+  };
+}
+
+/** Refuses chains where the deposit's calls would go to an empty address. */
+export function assertPositionsDeployed(chainId: string) {
+  if (!hasPositionsV3(chainId)) {
+    throw new ServiceError(
+      "unsupported_chain",
+      `Ekubo's v3 Positions contract is not known to be deployed on chain ${chainId}, so nothing can be deposited there`,
+    );
+  }
+}
+
+/**
+ * The manager a deposit goes to. A chain can have two, and a position can only
+ * be added to through the one that minted it.
+ */
+export function depositManager(input: {
+  chainId: string;
+  mode: "mint_new" | "add_liquidity";
+  positionsAddress?: string;
+}): Address {
+  assertPositionsDeployed(input.chainId);
+  if (input.positionsAddress === undefined) {
+    return positionsV3Address(input.chainId);
+  }
+  if (input.mode === "mint_new") {
+    throw new ServiceError(
+      "invalid_mode",
+      "positions_address is for add_liquidity only; mint_new selects the manager",
+    );
+  }
+  const address = normalizeAddress(input.positionsAddress);
+  if (!deployedPositionsV3(input.chainId).includes(address)) {
+    throw new ServiceError(
+      "unsupported_positions_manager",
+      `positions_address is not a v3 Positions manager on chain ${input.chainId}, so this tool cannot add to its positions`,
+    );
+  }
+  return address;
+}
+
+/** The pool's indexed price, refused when Core could not hold it. */
+export function indexedSqrtPrice(value: unknown): bigint {
+  if (typeof value !== "string" || !/^(?:[0-9]+|0x[0-9a-fA-F]+)$/.test(value)) {
+    throw new ServiceError(
+      "invalid_upstream_response",
+      "Indexed pool state has no exact sqrt_ratio",
+    );
+  }
+  const sqrtPrice = BigInt(value);
+  if (sqrtPrice < EVM_MIN_SQRT_RATIO || sqrtPrice > EVM_MAX_SQRT_RATIO) {
+    throw new ServiceError(
+      "invalid_upstream_response",
+      "Indexed pool state has a sqrt_ratio outside the EVM price range",
+    );
+  }
+  return sqrtPrice;
+}
+
+/** Core's `stableswapActiveLiquidityTickRange`, also for full-range pools. */
+function requiredBounds({
+  center_tick: center,
+  amplification,
+}: {
+  center_tick: number;
+  amplification: number;
+}) {
+  const width = EVM_MAX_TICK >> amplification;
+  return {
+    lower: Math.max(EVM_MIN_TICK, center - width),
+    upper: Math.min(EVM_MAX_TICK, center + width),
+  };
+}
+
+/** Refuses the bounds Core would for this pool. */
+export function assertPoolBounds(
+  decodedConfig: ReturnType<typeof decodePoolConfig>,
+  tickLower: number,
+  tickUpper: number,
+) {
+  if (decodedConfig.pool_type !== "concentrated") {
+    const { lower, upper } = requiredBounds(decodedConfig.stableswap_params);
+    if (tickLower !== lower || tickUpper !== upper) {
+      throw new ServiceError(
+        "invalid_bounds",
+        `Every position in this ${decodedConfig.pool_type} pool has tick_lower ${lower} and tick_upper ${upper}`,
+      );
+    }
+    return;
+  }
+  if (
+    (tickLower % decodedConfig.tick_spacing !== 0 ||
+      tickUpper % decodedConfig.tick_spacing !== 0)
+  ) {
+    throw new ServiceError(
+      "invalid_bounds",
+      `Concentrated position bounds must be multiples of tick spacing ${decodedConfig.tick_spacing}`,
     );
   }
 }
@@ -398,6 +687,7 @@ export async function prepareLpPositionDeposit(
     poolInitialized?: boolean;
     mode: "mint_new" | "add_liquidity";
     tokenId?: string;
+    positionsAddress?: string;
     tickLower: number;
     tickUpper: number;
     maxAmount0: string;
@@ -407,6 +697,7 @@ export async function prepareLpPositionDeposit(
   },
   fetcher: Fetcher = fetch,
 ) {
+  const positionsAddress = depositManager(input);
   const sender = normalizeAddress(input.sender);
   const coreAddress = normalizeAddress(input.coreAddress);
   if (coreAddress !== V3_CORE_ADDRESS) {
@@ -427,7 +718,7 @@ export async function prepareLpPositionDeposit(
   const tokenId =
     input.tokenId === undefined
       ? undefined
-      : unsigned(input.tokenId, "token_id");
+      : uint256(input.tokenId, "token_id");
   if (
     (input.mode === "mint_new" && tokenId !== undefined) ||
     (input.mode === "add_liquidity" && tokenId === undefined)
@@ -530,111 +821,32 @@ export async function prepareLpPositionDeposit(
       "An uninitialized pool requires an initial_tick within the EVM tick range",
     );
   }
-  const sqrtRatioValue = pool.pool_state?.sqrt_ratio;
-  if (isInitialized && typeof sqrtRatioValue !== "string") {
-    throw new ServiceError(
-      "invalid_upstream_response",
-      "Indexed pool state has no exact sqrt_ratio",
-    );
-  }
   const decodedConfig = decodePoolConfig(pool.pool_key.config);
-  if (
-    decodedConfig.pool_type === "concentrated" &&
-    (input.tickLower % decodedConfig.tick_spacing !== 0 ||
-      input.tickUpper % decodedConfig.tick_spacing !== 0)
-  ) {
-    throw new ServiceError(
-      "invalid_bounds",
-      `Concentrated position bounds must be multiples of tick spacing ${decodedConfig.tick_spacing}`,
-    );
-  }
+  assertPoolBounds(decodedConfig, input.tickLower, input.tickUpper);
 
   const sqrtPrice = isInitialized
-    ? unsigned(sqrtRatioValue as string, "sqrt_ratio")
+    ? indexedSqrtPrice(pool.pool_state?.sqrt_ratio)
     : toSqrtRatio(input.initialTick as number, "evm");
-  const liquidityAtIndexedPrice = maxLiquidityForTokenAmounts({
+  const range = {
     sqrtPrice,
     sqrtPriceLower: toSqrtRatio(input.tickLower, "evm"),
     sqrtPriceUpper: toSqrtRatio(input.tickUpper, "evm"),
-    amountBase: maxAmount0,
-    amountQuote: maxAmount1,
+  };
+  const supplied = { amount0: maxAmount0, amount1: maxAmount1 };
+  const bounds = depositBounds({
+    maximum: withoutUnusedToken(supplied, range),
+    range,
+    toleranceBps: input.slippageBps,
+    checksPrice: canCheckPoolPrice(input.chainId, pool.pool_key.config),
   });
-  if (liquidityAtIndexedPrice <= 0n || liquidityAtIndexedPrice > MAX_U128) {
+  if (bounds === null) {
     throw new ServiceError(
       "invalid_liquidity",
-      "The supplied amounts and range do not produce positive uint128 liquidity at the indexed price",
-    );
-  }
-  const sqrtPriceLower = toSqrtRatio(input.tickLower, "evm");
-  const sqrtPriceUpper = toSqrtRatio(input.tickUpper, "evm");
-  const priceSlippageFactor = BigInt(10_000 + input.slippageBps);
-  const sqrtPriceSquared = sqrtPrice * sqrtPrice;
-  const minSlippageSqrtPrice = integerSqrt(
-    (sqrtPriceSquared * 10_000n) / priceSlippageFactor,
-  );
-  const maxSlippageSqrtPrice = integerSqrt(
-    (sqrtPriceSquared * priceSlippageFactor) / 10_000n,
-  );
-  const liquidityAtMinSlippagePrice = maxLiquidityForTokenAmounts({
-    sqrtPrice: minSlippageSqrtPrice,
-    sqrtPriceLower,
-    sqrtPriceUpper,
-    amountBase: maxAmount0,
-    amountQuote: maxAmount1,
-  });
-  const liquidityAtMaxSlippagePrice = maxLiquidityForTokenAmounts({
-    sqrtPrice: maxSlippageSqrtPrice,
-    sqrtPriceLower,
-    sqrtPriceUpper,
-    amountBase: maxAmount0,
-    amountQuote: maxAmount1,
-  });
-  const minLiquidity =
-    liquidityAtMinSlippagePrice < liquidityAtMaxSlippagePrice
-      ? liquidityAtMinSlippagePrice
-      : liquidityAtMaxSlippagePrice;
-  if (minLiquidity <= 0n) {
-    throw new ServiceError(
-      "invalid_liquidity",
-      "Slippage-adjusted minimum liquidity must remain positive",
+      "The supplied amounts and range do not produce positive int128 liquidity within slippage_bps of the indexed price",
     );
   }
 
-  const positionsAddress = positionsV3Address(input.chainId);
   const poolKey = pool.pool_key;
-  const depositCall =
-    input.mode === "mint_new"
-      ? encodeFunctionData({
-          abi: POSITIONS_DEPOSIT_ABI,
-          functionName: "mintAndDeposit",
-          args: [
-            poolKey,
-            input.tickLower,
-            input.tickUpper,
-            maxAmount0,
-            maxAmount1,
-            minLiquidity,
-          ],
-        })
-      : encodeFunctionData({
-          abi: POSITIONS_DEPOSIT_ABI,
-          functionName: "deposit",
-          args: [
-            tokenId as bigint,
-            poolKey,
-            input.tickLower,
-            input.tickUpper,
-            maxAmount0,
-            maxAmount1,
-            minLiquidity,
-          ],
-        });
-  const nativeValue =
-    poolKey.token0 === NATIVE_TOKEN
-      ? maxAmount0
-      : poolKey.token1 === NATIVE_TOKEN
-        ? maxAmount1
-        : 0n;
   const initializeCall = isInitialized
     ? null
     : encodeFunctionData({
@@ -642,62 +854,16 @@ export async function prepareLpPositionDeposit(
         functionName: "maybeInitializePool",
         args: [poolKey, input.initialTick as number],
       });
-  const calls = [
-    ...(initializeCall === null ? [] : [initializeCall]),
-    depositCall,
-    ...(nativeValue === 0n
-      ? []
-      : [
-          encodeFunctionData({
-            abi: POSITIONS_DEPOSIT_ABI,
-            functionName: "refundNativeToken",
-          }),
-        ]),
-  ];
-  // One step per Positions call rather than a `multicall` payload. A wallet
-  // cannot police an opaque `bytes[]`, so nesting would reduce the whole
-  // deposit to a single allowlisted target; separate steps are each decoded and
-  // authorized. `refundNativeToken` still returns the unspent remainder because
-  // the batch is atomic and the contract sweeps its own balance either way.
-  const depositIndex = initializeCall === null ? 0 : 1;
-  const approvals = [
-    ...(poolKey.token0 === NATIVE_TOKEN
-      ? []
-      : [
-          erc20Approval(
-            input.chainId,
-            poolKey.token0,
-            positionsAddress,
-            maxAmount0,
-          ),
-        ]),
-    ...(poolKey.token1 === NATIVE_TOKEN
-      ? []
-      : [
-          erc20Approval(
-            input.chainId,
-            poolKey.token1,
-            positionsAddress,
-            maxAmount1,
-          ),
-        ]),
-  ].filter((approval) => approval.amount > 0n);
-  const approvalTransactions = approvals.map(
-    (approval) => approval.transaction,
-  );
-  const cleanupTransactions = approvals.map(
-    (approval) =>
-      erc20Approval(input.chainId, approval.token, positionsAddress, 0n)
-        .transaction,
-  );
-  const transactions: PreparedTransaction[] = calls.map((data, index) => ({
-    chain_id: input.chainId,
-    to: positionsAddress,
-    data,
-    value: index === depositIndex ? nativeValue.toString() : "0",
-  }));
-  const transaction: PreparedTransaction | null =
-    transactions.length === 1 ? transactions[0] : null;
+  const steps = positionsDepositSteps({
+    chainId: input.chainId,
+    positionsAddress,
+    tokenId,
+    poolKey,
+    tickLower: input.tickLower,
+    tickUpper: input.tickUpper,
+    bounds,
+    initializeCall,
+  });
   const tokens = await getTokens(
     env,
     {
@@ -708,34 +874,12 @@ export async function prepareLpPositionDeposit(
     },
     fetcher,
   );
-  const ownerReadData =
-    tokenId === undefined
-      ? null
-      : encodeFunctionData({
-          abi: OWNER_OF_ABI,
-          functionName: "ownerOf",
-          args: [tokenId],
-        });
-  const ownerValidation =
-    tokenId === undefined
-      ? null
-      : {
-          status: "not_executed",
-          expected_owner: sender,
-          decode_as: "address",
-          read_calls: readCallsBundle({
-            chainId: input.chainId,
-            calls: [
-              functionReadCall({
-                id: `ekubo-lp-owner-${tokenId}`,
-                to: positionsAddress,
-                data: ownerReadData!,
-                abi: OWNER_OF_ABI,
-                functionName: "ownerOf",
-              }),
-            ],
-          }),
-        };
+  const ownerValidation = positionOwnerValidation(
+    input.chainId,
+    positionsAddress,
+    sender,
+    tokenId,
+  );
   const identity = {
     action: input.mode,
     chain_id: input.chainId,
@@ -746,29 +890,9 @@ export async function prepareLpPositionDeposit(
     bounds: { lower: input.tickLower, upper: input.tickUpper },
     max_amount0: maxAmount0.toString(),
     max_amount1: maxAmount1.toString(),
-    min_liquidity: minLiquidity.toString(),
-    approvals: approvalTransactions.map(transactionIdentity),
-    transactions: transactions.map(transactionIdentity),
-    cleanup: cleanupTransactions.map(transactionIdentity),
+    min_liquidity: bounds.minimumLiquidity.toString(),
+    steps: steps.map(({ transaction }) => transactionIdentity(transaction)),
   };
-  const depositArguments = {
-    ...(tokenId === undefined ? {} : { token_id: tokenId.toString() }),
-    pool_key: poolKey,
-    tick_lower: input.tickLower,
-    tick_upper: input.tickUpper,
-    max_amount0: maxAmount0.toString(),
-    max_amount1: maxAmount1.toString(),
-    min_liquidity: minLiquidity.toString(),
-  };
-  const approvalSelector = encodeFunctionData({
-    abi: erc20Abi,
-    functionName: "approve",
-    args: [positionsAddress, 0n],
-  }).slice(0, 10);
-  const refundSelector = encodeFunctionData({
-    abi: POSITIONS_DEPOSIT_ABI,
-    functionName: "refundNativeToken",
-  }).slice(0, 10);
 
   return {
     schema_version: "1",
@@ -817,10 +941,12 @@ export async function prepareLpPositionDeposit(
       resource_uri: `ekubo://contracts/evm/${input.chainId}/${positionsAddress}`,
     },
     liquidity_protection: {
-      expected_liquidity_at_indexed_price: liquidityAtIndexedPrice.toString(),
-      minimum_liquidity: minLiquidity.toString(),
+      expected_liquidity_at_indexed_price: bounds.expectedLiquidity.toString(),
       slippage_bps: input.slippageBps,
-      note: "Wallet simulation against current chain state is mandatory because the indexed price snapshot may be up to 180 seconds old.",
+      maximum_amount0: bounds.maximum.amount0.toString(),
+      maximum_amount1: bounds.maximum.amount1.toString(),
+      ...depositProtection(bounds),
+      note: `${depositProtectionNote(bounds)} maximum_amount0 and maximum_amount1 are the most this plan can take; whatever of max_amount0 and max_amount1 the range cannot use may be left out. Wallet simulation against current chain state is mandatory because the indexed price snapshot may be up to 180 seconds old.`,
     },
     onchain_validation: {
       owner: ownerValidation,
@@ -829,26 +955,9 @@ export async function prepareLpPositionDeposit(
     execution_plan: executionPlanFromSteps({
       chainId: input.chainId,
       sender,
-      steps: [
-        ...approvalTransactions.map((prepared) => ({
-          kind: "approval" as const,
-          transaction: prepared,
-        })),
-        ...transactions.map((prepared) => ({
-          kind: "execution" as const,
-          transaction: prepared,
-          revertDecode: errorResultDecodePlan(POSITIONS_DEPOSIT_ABI),
-        })),
-        ...cleanupTransactions.map((prepared) => ({
-          kind: "allowance_cleanup" as const,
-          transaction: prepared,
-        })),
-      ],
-      atomicBatchRequired:
-        approvalTransactions.length +
-          transactions.length +
-          cleanupTransactions.length >
-        1,
+      steps,
+      atomicBatchRequired: steps.length > 1,
+      simulationFailurePolicy: DEPOSIT_FAILURE_POLICY,
     }),
     wallet_handoff: {
       instruction:
@@ -1292,7 +1401,7 @@ function withdrawalSimulationFailurePolicy() {
   };
 }
 
-function erc20Approval(
+export function erc20Approval(
   chainId: string,
   token: Address,
   spender: Address,
@@ -1314,7 +1423,7 @@ function erc20Approval(
   };
 }
 
-function normalizeAddress(value: string): Address {
+export function normalizeAddress(value: string): Address {
   try {
     return getAddress(numberToHex(BigInt(value), { size: 20 }));
   } catch {
@@ -1325,20 +1434,7 @@ function normalizeAddress(value: string): Address {
   }
 }
 
-function integerSqrt(value: bigint) {
-  if (value < 0n) throw new Error("square root input must be nonnegative");
-  if (value < 2n) return value;
-  let left = 1n;
-  let right = 1n << BigInt(Math.ceil(value.toString(2).length / 2));
-  while (left < right) {
-    const midpoint = (left + right + 1n) >> 1n;
-    if (midpoint <= value / midpoint) left = midpoint;
-    else right = midpoint - 1n;
-  }
-  return left;
-}
-
-function unsigned(value: string | number, label: string) {
+export function unsigned(value: string | number, label: string) {
   if (
     (typeof value === "string" &&
       !/^(?:(?:0|[1-9][0-9]*)|0x[0-9a-fA-F]+)$/.test(value)) ||
@@ -1352,7 +1448,7 @@ function unsigned(value: string | number, label: string) {
   return BigInt(value);
 }
 
-function uint128(value: string, label: string) {
+export function uint128(value: string, label: string) {
   const parsed = unsigned(value, label);
   if (parsed > MAX_U128) {
     throw new ServiceError("invalid_input", `${label} exceeds uint128`);
@@ -1360,7 +1456,7 @@ function uint128(value: string, label: string) {
   return parsed;
 }
 
-function validateBounds(lower: number, upper: number) {
+export function validateBounds(lower: number, upper: number) {
   if (
     !Number.isInteger(lower) ||
     !Number.isInteger(upper) ||

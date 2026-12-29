@@ -15,11 +15,13 @@ import {
   type EvmQuoterQuoteType,
   prepareSwapFromQuote,
   resolveQuotedExactInAmount,
+  quoterNodeToHop,
 } from "./yul-router.js";
 import {
   chainSupports,
   unsupportedIntegrationMessage,
 } from "./chain-support.js";
+import { canUseYulRouter } from "./contracts.js";
 import { swapDeadline } from "./swap-deadline.js";
 import {
   type PreparedTransaction,
@@ -77,6 +79,17 @@ export interface QuoteIntent {
   tokenOut: Address;
   quoteType: EvmQuoterQuoteType;
   amount: string;
+  /** Comma-separated 0x source names its route must not use. */
+  zeroXExcludedSources?: string;
+  /** Asks 0x for this, in parts per million, in place of `slippageBps`. */
+  zeroXSlippagePpm?: bigint;
+  /**
+   * For swaps that must be executable and arrive in full. Refuses an Ekubo
+   * quote that cannot be executed on the chain, and fails the whole request,
+   * whatever other sources offer, when 0x reports a tax on transfers of either
+   * token.
+   */
+  fundsDeposit?: boolean;
 }
 
 export interface SwapPreparationIntent extends QuoteIntent {
@@ -116,7 +129,7 @@ interface UnsignedTransaction {
   gas?: bigint;
 }
 
-interface QuoteCandidate {
+export interface QuoteCandidate {
   source: QuoteSource;
   sourceUrl: string;
   raw: unknown;
@@ -160,7 +173,7 @@ interface PreparedCandidate {
   executionPlan: ReturnType<typeof executionPlan> & { extensions: { "ekubo.jurisdiction": ReturnType<typeof quoteJurisdiction> } };
 }
 
-interface CandidateFailure {
+export interface CandidateFailure {
   source: QuoteSource;
   code: string;
   message: string;
@@ -168,7 +181,7 @@ interface CandidateFailure {
 }
 
 interface ZeroXQuote {
-  liquidityAvailable: boolean;
+  liquidityAvailable?: unknown;
   buyAmount?: string;
   sellAmount?: string | null;
   estimatedNetSellAmount?: string | null;
@@ -324,7 +337,7 @@ interface LiFiStatusTransaction {
   timestamp?: number;
 }
 
-const ZERO_X_NATIVE_TOKEN = "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE";
+export const ZERO_X_NATIVE_TOKEN = "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE";
 const ZERO_X_DEFAULT_URL = "https://api.0x.org";
 const ACROSS_DEFAULT_URL = "https://api.across.to";
 const ACROSS_PREVIEW_DEPOSITOR = "0x0000000000000000000000000000000000000001";
@@ -533,6 +546,77 @@ export async function getQuotesWithPlans(
     comparison: quoteComparison(intent, result),
     execution: quoteExecutionGuidance(preparation),
   };
+}
+
+/** The best indicative output, for sizing a swap before asking for calldata. */
+export async function indicativeSwap(
+  env: Env,
+  intent: QuoteIntent,
+  fetcher: Fetcher = fetch,
+) {
+  const { candidates } = await collectQuotes(
+    env,
+    { ...intent, source: "all" },
+    fetcher,
+  );
+  return candidates.reduce((best, next) =>
+    next.amountOut > best.amountOut ? next : best,
+  );
+}
+
+export type ExecutableSwap = {
+  candidate: QuoteCandidate;
+  prepared: PreparedCandidate;
+  minimumAmountOut: bigint;
+};
+
+/**
+ * Every same-chain exact-input quote that yields a plan with an enforced
+ * minimum, highest minimum first. `check` can refuse a prepared candidate by
+ * throwing; a refused one is reported like any other source failure.
+ */
+export async function executableSwaps(
+  env: Env,
+  intent: SwapPreparationIntent,
+  check: (swap: ExecutableSwap) => void,
+  fetcher: Fetcher = fetch,
+) {
+  const { candidates, failures } = await collectQuotes(
+    env,
+    { ...intent, source: "all" },
+    fetcher,
+  );
+  const swaps: ExecutableSwap[] = [];
+  for (const candidate of candidates) {
+    try {
+      const prepared = prepareCandidate(intent, candidate);
+      const minimumAmountOut = prepared.minimumAmountOut ?? 0n;
+      if (minimumAmountOut <= 0n) {
+        throw new ServiceError(
+          "invalid_upstream_response",
+          `${candidate.source} did not return a positive minimum output`,
+        );
+      }
+      const swap = { candidate, prepared, minimumAmountOut };
+      check(swap);
+      swaps.push(swap);
+    } catch (error) {
+      failures.push({
+        source: candidate.source,
+        code: failureCode(error),
+        message: error instanceof Error ? error.message : String(error),
+        retry_recommended: true,
+      });
+    }
+  }
+  swaps.sort((a, b) =>
+    a.minimumAmountOut === b.minimumAmountOut
+      ? 0
+      : a.minimumAmountOut > b.minimumAmountOut
+        ? -1
+        : 1,
+  );
+  return { swaps, failures };
 }
 
 function swapPreparationIntent(
@@ -898,6 +982,11 @@ async function collectQuotes(
       }
     }),
   );
+  const taxed = settled.find(
+    (result) =>
+      result.status === "rejected" && failureCode(result.reason) === TAXED_TOKEN,
+  );
+  if (taxed?.status === "rejected") throw taxed.reason;
   const candidates: QuoteCandidate[] = [];
   const failures: CandidateFailure[] = [];
   settled.forEach((result, index) => {
@@ -992,6 +1081,13 @@ async function quoteEkubo(
   intent: QuoteIntent,
   fetcher: Fetcher,
 ): Promise<QuoteCandidate> {
+  if (intent.fundsDeposit && !canUseYulRouter(intent.chainId)) {
+    // Without code at its address the call would succeed and swap nothing.
+    throw new ServiceError(
+      "unsupported_chain",
+      "Ekubo's router cannot swap on this chain",
+    );
+  }
   const url = buildQuoterQuoteUrl({
     quoterUrl: env.EKUBO_QUOTER_URL,
     chainId: intent.chainId,
@@ -1001,10 +1097,7 @@ async function quoteEkubo(
     amount: intent.amount,
   });
   const quote = await fetchJson<EvmQuoterQuote>(url, fetcher);
-  const calculated = parseSignedAmount(
-    quote.total_calculated,
-    "total_calculated",
-  );
+  const calculated = quotedTotal(quote);
   const requested = BigInt(intent.amount);
   const exactOutput = intent.quoteType === "exact_output";
   if ((exactOutput && calculated >= 0n) || (!exactOutput && calculated <= 0n)) {
@@ -1014,6 +1107,7 @@ async function quoteEkubo(
       quote,
     );
   }
+  if (intent.fundsDeposit) assertReadableRoute(quote);
   return {
     source: "ekubo",
     sourceUrl: url,
@@ -1035,6 +1129,45 @@ async function quoteEkubo(
     quoteExpiryTimestamp: null,
     expectedFillTime: null,
   };
+}
+
+function quotedTotal(quote: EvmQuoterQuote | null) {
+  return parseSignedAmount(
+    String(quote?.total_calculated),
+    "total_calculated",
+  );
+}
+
+/** So that a broken answer loses to another source instead of ending both. */
+function assertReadableRoute({ splits }: EvmQuoterQuote) {
+  try {
+    if (splits.flatMap(({ route }) => route.map(quoterNodeToHop)).length > 0) {
+      return;
+    }
+  } catch {
+    // Reported below.
+  }
+  throw new ServiceError(
+    "invalid_upstream_response",
+    "Ekubo quote has no route that can be executed",
+  );
+}
+
+const TAXED_TOKEN = "transfer_tax_token";
+
+function assertNoTransferTax(quote: ZeroXQuote) {
+  const { tokenMetadata } = quote as {
+    tokenMetadata?: Record<string, Record<string, unknown> | null> | null;
+  };
+  const isTaxed = Object.values(tokenMetadata ?? {}).some((taxes) =>
+    Object.values(taxes ?? {}).some((bps) => Number(bps ?? 0) > 0),
+  );
+  if (isTaxed) {
+    throw new ServiceError(
+      TAXED_TOKEN,
+      "0x reports a tax on transfers of one of these tokens, so less would arrive than any quote states. Nothing was prepared.",
+    );
+  }
 }
 
 async function quoteZeroX(
@@ -1072,6 +1205,8 @@ async function quoteZeroX(
     url.searchParams.set("recipient", getAddress(intent.recipient));
   if (intent.slippageBps !== undefined)
     url.searchParams.set("slippageBps", intent.slippageBps.toString());
+  if (intent.zeroXExcludedSources !== undefined)
+    url.searchParams.set("excludedSources", intent.zeroXExcludedSources);
   if (slippagePpm !== undefined)
     url.searchParams.set("slippagePpm", slippagePpm.toString());
 
@@ -1083,12 +1218,27 @@ async function quoteZeroX(
   }).catch((error: unknown) => {
     throw zeroXInputError(error) ?? error;
   });
-  if (!quote.liquidityAvailable) {
+  if (typeof quote !== "object" || quote === null) {
     throw new ServiceError(
-      "quote_unavailable",
-      "0x reported no liquidity for this pair",
-      quote,
+      "invalid_upstream_response",
+      "0x did not return a quote",
     );
+  }
+  // Before anything else about the quote: the tax is the token's.
+  if (intent.fundsDeposit) assertNoTransferTax(quote);
+  if (quote.liquidityAvailable !== true) {
+    // Only an explicit "no" is an answer; anything else is worth another try.
+    throw quote.liquidityAvailable === false
+      ? new ServiceError(
+          "insufficient_liquidity",
+          "0x reported no liquidity for this pair",
+          quote,
+        )
+      : new ServiceError(
+          "invalid_upstream_response",
+          "0x did not say whether it has liquidity for this pair",
+          quote,
+        );
   }
   const exactOutput = intent.quoteType === "exact_output";
   const amountInRaw = exactOutput
@@ -1142,6 +1292,14 @@ async function quoteZeroXWithProtection(
   intent: QuoteSelectionIntent,
   fetcher: Fetcher,
 ): Promise<QuoteCandidate> {
+  if (intent.zeroXSlippagePpm !== undefined) {
+    return quoteZeroX(
+      env,
+      { ...intent, slippageBps: undefined },
+      fetcher,
+      intent.zeroXSlippagePpm,
+    );
+  }
   if (intent.maxOutputLoss === undefined) return quoteZeroX(env, intent, fetcher);
   // First establish a fresh output basis. Neither this quote nor its calldata
   // is handed off when a positive budget was requested.
@@ -2298,6 +2456,19 @@ function normalizeResponseChainId(value: string | number): string {
   }
 }
 
+/** The error an upstream names itself, or its HTTP status. */
+function upstreamError(body: unknown, response: Response, url: string) {
+  const { code, name, error, message } = (body ?? {}) as Record<string, unknown>;
+  const firstText = (...values: unknown[]) =>
+    values.find((value) => typeof value === "string") as string | undefined;
+  return new ServiceError(
+    firstText(code, name) ?? "upstream_error",
+    firstText(error, message) ??
+      `${response.status} ${response.statusText} from ${url}`,
+    body,
+  );
+}
+
 async function fetchJson<T>(
   url: string,
   fetcher: Fetcher,
@@ -2324,25 +2495,7 @@ async function fetchJson<T>(
     );
   }
   if (!response.ok) {
-    const upstream = body as {
-      code?: unknown;
-      error?: unknown;
-      message?: unknown;
-      name?: unknown;
-    };
-    throw new ServiceError(
-      typeof upstream.code === "string"
-        ? upstream.code
-        : typeof upstream.name === "string"
-          ? upstream.name
-          : "upstream_error",
-      typeof upstream.error === "string"
-        ? upstream.error
-        : typeof upstream.message === "string"
-          ? upstream.message
-          : `${response.status} ${response.statusText} from ${url}`,
-      body,
-    );
+    throw upstreamError(body, response, url);
   }
   return body as T;
 }

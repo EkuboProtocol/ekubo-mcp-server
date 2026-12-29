@@ -13,6 +13,7 @@ import {
   type Hex,
   keccak256,
   numberToHex,
+  maxUint256,
 } from "viem";
 import {
   functionResultDecodePlan,
@@ -408,7 +409,7 @@ export async function getPool(
       { chain_id: input.chainId, core_address: coreAddress },
     );
   }
-  const poolIdValue = unsigned(input.poolId, "pool_id");
+  const poolIdValue = uint256(input.poolId, "pool_id");
   const poolId = numberToHex(poolIdValue, { size: 32 });
   const { key, poolKey, poolState } = await fetchVerifiedPoolKey(
     env,
@@ -469,7 +470,7 @@ async function fetchVerifiedPoolKey(
     ),
     fetcher,
   );
-  if (!isRecord(response.pool_key)) {
+  if (!isRecord(response) || !isRecord(response.pool_key)) {
     throw new ServiceError(
       "invalid_upstream_response",
       "Pool key response is missing pool_key",
@@ -541,7 +542,7 @@ export async function listPoolKeys(
   const afterPoolId =
     input.afterPoolId === undefined
       ? undefined
-      : numberToHex(unsigned(input.afterPoolId, "after_pool_id"), {
+      : numberToHex(uint256(input.afterPoolId, "after_pool_id"), {
           size: 32,
         });
   const url = new URL(
@@ -771,7 +772,7 @@ export async function getPoolLiquidity(
   fetcher: Fetcher = fetch,
 ) {
   const coreAddress = normalizeAddress(input.coreAddress);
-  const poolIdValue = unsigned(input.poolId, "pool_id");
+  const poolIdValue = uint256(input.poolId, "pool_id");
   const poolId = numberToHex(poolIdValue, { size: 32 });
   if (hasStonxLpDeployment(input.chainId)) {
     const generation = coreGeneration(coreAddress);
@@ -1263,6 +1264,14 @@ function normalizeAddress(value: string): Address {
       `address must fit in 20 bytes: ${value}`,
     );
   }
+}
+
+export function uint256(value: string, label: string): bigint {
+  const parsed = unsigned(value, label);
+  if (parsed > maxUint256) {
+    throw new ServiceError("invalid_input", `${label} exceeds uint256`);
+  }
+  return parsed;
 }
 
 function unsigned(value: string | number, label: string): bigint {

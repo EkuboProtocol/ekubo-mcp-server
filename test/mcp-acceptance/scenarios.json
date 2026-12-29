@@ -841,5 +841,47 @@
         }
       }
     }
+  },
+  {
+    "id": "any-ratio-deposit-from-one-token",
+    "prior_tool_results": [
+      {
+        "tool": "wallet_list",
+        "result": "$accounts_ethereum"
+      }
+    ],
+    "user": "I only have ETH. Put exactly 0.1 ETH into Ethereum v3 pool 0xde39735c66c6f51669c80e1fde362e42a1b1b927d49dee8d6577765a4e4d38c6 on Core 0x00000000000014aA86C5d3c41765bb24e11bd701 between ticks -20390944 and -20191424, swapping whatever part is needed. The swap may lose at most 0.5% and the pool price may move at most 1% before the deposit. Prepare it, don't send.",
+    "expect": {
+      "tool": "prepare_lp_position_deposit_any_ratio",
+      "args_match": {
+        "chain_id": "1",
+        "amount0": "100000000000000000",
+        "amount1": "0",
+        "tick_lower": "-20390944",
+        "tick_upper": "-20191424",
+        "swap_slippage_bps": "50",
+        "deposit_slippage_bps": "100"
+      }
+    }
+  },
+  {
+    "id": "exact-ratio-deposit-keeps-existing-tool",
+    "prior_tool_results": [
+      {
+        "tool": "wallet_list",
+        "result": "$accounts"
+      }
+    ],
+    "user": "Initialize a new v3 pool on Base with exact PoolKey token0 0x0000000000000000000000000000000000000000, token1 0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913, config 0x0000000000000000000000000000000000000000000083126e978d4f800003e8 on Core 0x00000000000014aA86C5d3c41765bb24e11bd701 at tick -20290000, and mint between ticks -20400000 and -20200000 with at most 100000000000000000 of token0 and 150000000 of token1, 0.5% slippage. Do not swap. Prepare it, don't send.",
+    "expect": {
+      "tool": "prepare_lp_position_deposit",
+      "args_match": {
+        "chain_id": "8453",
+        "initial_tick": "-20290000",
+        "max_amount0": "100000000000000000",
+        "max_amount1": "150000000",
+        "slippage_bps": "50"
+      }
+    }
   }
 ]

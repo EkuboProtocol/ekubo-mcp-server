@@ -1,6 +1,6 @@
 # LP Position Bounds and Tick Calculations
 
-When creating concentrated liquidity positions using `prepare_lp_position_deposit`, correct tick selection requires understanding how Ekubo ticks encode prices that account for token decimal differences.
+When creating concentrated liquidity positions using `prepare_lp_position_deposit`, correct tick selection requires understanding how Ekubo ticks encode prices that account for token decimal differences. For how a deposit's price tolerance is enforced, see [LP deposit bounds](lp-deposit-bounds.md).
 
 ## Tick Definition
 
@@ -125,6 +125,12 @@ Narrow ranges amplify price moves into composition swings. In a ±3.8% range, a 
 
 ### Do every swap before minting, never after
 
+`prepare_lp_position_deposit_any_ratio` does this for you when the inputs are the
+pool's own two tokens: it swaps and then mints in one atomic plan, at the price
+the swap is expected to leave behind. The steps below are for doing it by hand,
+for example when swapping from a third token. Check first that the wallet can run an
+atomic batch: the deposit needs one, so without it a swap leads nowhere.
+
 When rebalancing to a target composition:
 
 1. Gather every input first — withdrawn principal, claimed fees and rewards, wallet dust.
@@ -181,6 +187,8 @@ When calling `prepare_lp_position_deposit`:
    - Call `get_position_pool_candidates` to find existing pools
    - Verify the pool's `tick_spacing` before calculating bounds
    - Read the current tick with `current_state_query` rather than trusting the indexed snapshot, and read it *after* any swap you intend to make
+
+`prepare_lp_position_deposit_any_ratio` takes the same aligned bounds, for existing pools only.
 
 ## Debugging Misaligned Ticks
 
