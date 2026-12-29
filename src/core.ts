@@ -601,7 +601,7 @@ export async function executableSwaps(
         source: candidate.source,
         code: failureCode(error),
         message: error instanceof Error ? error.message : String(error),
-        retry_recommended: true,
+        retry_recommended: failureCode(error) !== "unsupported_chain",
       });
     }
   }

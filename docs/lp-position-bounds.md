@@ -128,8 +128,8 @@ Narrow ranges amplify price moves into composition swings. In a ±3.8% range, a 
 `prepare_lp_position_deposit_any_ratio` does this for you when the inputs are the
 pool's own two tokens: it swaps and then mints in one atomic plan, at the price
 the swap is expected to leave behind. The steps below are for doing it by hand,
-for example in a wallet without atomic batches or when swapping from a third
-token.
+for example when swapping from a third token. Check first that the wallet can run an
+atomic batch: the deposit needs one, so without it a swap leads nowhere.
 
 When rebalancing to a target composition:
 

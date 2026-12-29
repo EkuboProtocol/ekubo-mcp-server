@@ -56,8 +56,8 @@ Both are required, have no server default and are never widened.
 | `swap_slippage_bps` | Swap output below its quote, to the base unit. 0x rounds its minimum down, so it is asked for about a unit less than the tolerance | The router's minimum output |
 | `deposit_slippage_bps` | Pool price away from the expected price when the deposit runs, up or down | On-chain price checks, see [LP deposit bounds](lp-deposit-bounds.md) |
 
-The interface starts both kinds of deposit at 1%, also in full-range pools. Take the
-user's own number all the same.
+For a full-range pool, whose single tick step says nothing about how far its price
+moves, the interface starts at 1%. Take the user's own number all the same.
 
 The deposit bound is the one `prepare_lp_position_deposit` uses: the same maxima and
 expected price give the same calls. It assumes the expected pool price is the market's;
@@ -113,10 +113,11 @@ used.
   `initial_tick`.
 - **Prices instead of ticks.** See [LP position bounds](lp-position-bounds.md)
   for the conversion.
-- **Wallets without atomic batches.** `atomicity.without_atomic_batch` gives the
-  swap call and the deposit call to make after measuring what arrived. The deposit
-  plan needs an atomic batch as well: sent one by one, its price checks protect
-  nothing and anyone could take the native refund.
+- **Wallets without atomic batches.** They must not swap either, as no deposit can
+  follow: sent one by one, its price checks protect nothing and anyone could take the
+  native refund. `atomicity.separate_swap` is for a wallet that can batch the deposit
+  but not this swap with it: the swap call, and the deposit call to make after
+  measuring what arrived.
 - **Tokens that take a fee on transfer.** Less than the minimum arrives, so the
   deposit reverts or draws on the sender's other balance of that token. The pair is
   refused when 0x reports a transfer tax for either token.

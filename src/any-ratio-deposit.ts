@@ -451,7 +451,6 @@ function zeroXSlippage(slippageBps: number, amountOut: bigint): bigint {
 
 /** Why a quote cannot fund a deposit, whatever its minimum. Null if it can. */
 function unusableQuote(
-  { chainId }: Validated,
   plan: RatioSwap,
   { amountIn, raw, source }: QuoteCandidate,
 ): string | null {
@@ -459,8 +458,6 @@ function unusableQuote(
     return `sells ${amountIn} base units instead of the ${plan.amount} asked for`;
   }
   if (source !== "ekubo") return null;
-  // Without code at its address the call would succeed and swap nothing.
-  if (!canUseYulRouter(chainId)) return "needs Ekubo's router, which cannot swap on this chain";
   return allowsPartialFill(raw as EvmQuoterQuote)
     ? "may sell only part of the amount"
     : null;
@@ -491,7 +488,14 @@ function assertSwapTerms(
   { candidate, prepared, minimumAmountOut }: ExecutableSwap,
 ) {
   const { tokenIn, tokenOut } = swapIntent(input, pool, plan);
-  const unusable = unusableQuote(input, plan, candidate);
+  if (candidate.source === "ekubo" && !canUseYulRouter(input.chainId)) {
+    // Without code at its address the call would succeed and swap nothing.
+    throw new ServiceError(
+      "unsupported_chain",
+      "Ekubo's router cannot swap on this chain",
+    );
+  }
+  const unusable = unusableQuote(plan, candidate);
   if (unusable !== null) {
     throw new ServiceError(
       "swap_terms_mismatch",
@@ -1035,15 +1039,15 @@ function atomicity(
   isAtomic: boolean,
 ) {
   if (!isAtomic || swap === null) {
-    return { required: isAtomic, without_atomic_batch: null };
+    return { required: isAtomic, separate_swap: null };
   }
   const { tokenIn, tokenOut, amount } = swapIntent(input, pool, swap.plan);
   const boughtSide = swap.plan.sellToken0 ? "amount1" : "amount0";
   return {
     required: true,
-    without_atomic_batch: {
+    separate_swap: {
       instruction:
-        "Never send this plan's steps one by one. Swap with step 1 and wait for its receipt, measure how much buy_token the sender's balance rose, then prepare step 2 with that measured amount and the unsold remainder, keeping native gas aside. 0x's minimum in step 1 can be under slippage_bps by less than one base unit. Step 2's plan needs an atomic batch too: sent one by one, its price checks protect nothing and anyone could take the native refund. A wallet with no atomic batches cannot deposit safely; tell the user.",
+        "Only for a wallet that can run step 2's deposit as an atomic batch but cannot include this swap in one. A wallet with no atomic batches cannot deposit safely: do not swap, and tell the user. Never send this plan's steps one by one. Swap with step 1 and wait for its receipt, measure how much buy_token the sender's balance rose, then prepare step 2 with that measured amount and the unsold remainder, keeping native gas aside. 0x's minimum in step 1 can be under slippage_bps by less than one base unit.",
       steps: [
         {
           tool: "get_quotes_with_plans",

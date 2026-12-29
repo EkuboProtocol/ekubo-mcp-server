@@ -398,7 +398,7 @@ describe("any-ratio deposit through MCP", () => {
   it("can be chosen and called from its catalog entry", async () => {
     const { tools } = await rpc("tools/list", {});
     const tool = tools.find((entry: Json) => entry.name === TOOL);
-    for (const phrase of ["including only one", "initialized v3 pool", "minimum output", "Keep native gas out", "No server default", "atomicity.without_atomic_batch"]) {
+    for (const phrase of ["including only one", "initialized v3 pool", "minimum output", "Keep native gas out", "No server default", "atomicity.separate_swap"]) {
       expect(tool.description).toContain(phrase);
     }
     expect(tool.inputSchema.required.sort()).toEqual(
@@ -481,7 +481,7 @@ describe("any-ratio deposit through MCP", () => {
     expect(world.quotes()).toHaveLength(0);
     expect(value.terms.swap).toBeNull();
     expect(value.terms.pool_price).toMatchObject({ swap_uses_target_pool: "no", expected_move_from_swap_bps: 0, above_swap_price_bps: null });
-    expect(value.atomicity.without_atomic_batch).toBeNull();
+    expect(value.atomicity.separate_swap).toBeNull();
     expect(describeSteps(plan)).toEqual(["approve positions", "check price", "check price", "mintAndDeposit", "refundNativeToken", "approve positions 0"]);
   });
 
@@ -672,6 +672,9 @@ describe("any-ratio deposit through MCP", () => {
     for (const chain_id of ["300", "4326"]) {
       mockWorld({ route: "elsewhere" });
       expect(await refusal({ ...args, chain_id })).toContain("cannot swap on this chain");
+      // Asking again cannot help once 0x has no route either.
+      mockWorld({ route: "elsewhere", zeroX: ZERO_X_EMPTY });
+      expect(content(await failure({ ...args, chain_id })).error.message).not.toContain("retry the same call");
     }
     for (const ekuboPartial of [true, 1, "true", "false"]) {
       mockWorld({ route: "elsewhere", ekuboPartial, zeroX: ZERO_X_EMPTY });
@@ -729,7 +732,7 @@ describe("any-ratio deposit through MCP", () => {
       const { swap: rounded } = terms;
       if (rounded.source === "ekubo") {
         // The swap for wallets without a batch keeps to it as well.
-        const { tool, arguments: input } = atomicity.without_atomic_batch.steps[0];
+        const { tool, arguments: input } = atomicity.separate_swap.steps[0];
         const [option] = content(await rpc("tools/call", { name: tool, arguments: input })).quotes;
         expect(JSON.stringify(option)).toContain(`"minimum_amount_out":"${rounded.minimum_received}"`);
       }
@@ -844,12 +847,14 @@ describe("any-ratio deposit through MCP", () => {
     expect(terms.warnings.join(" ")).toContain("above the swap's price");
   });
 
-  it("gives a wallet without atomic batches the safe sequence", async () => {
+  it("sends only a wallet that can batch the deposit to a separate swap", async () => {
     mockWorld();
     const { value } = await success({ ...args, mode: "add_liquidity", token_id: "42", amount1: "1000" });
-    const { instruction, steps } = value.atomicity.without_atomic_batch;
+    const { instruction, steps } = value.atomicity.separate_swap;
     expect(instruction).toContain("Never send this plan's steps one by one");
-    expect(instruction).toContain("cannot deposit safely");
+    // Who cannot deposit afterwards is stopped before the swap is mentioned.
+    expect(instruction.indexOf("do not swap")).toBeGreaterThan(0);
+    expect(instruction.indexOf("do not swap")).toBeLessThan(instruction.indexOf("Swap with step 1"));
     expect(steps.map((step: Json) => step.tool)).toEqual(["get_quotes_with_plans", "prepare_lp_position_deposit"]);
     expect(steps[0].arguments).toEqual({
       chain_id: "8453", token_in: NATIVE, token_out: USDC, quote_type: "exact_input",
