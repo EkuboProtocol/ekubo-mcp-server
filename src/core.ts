@@ -1097,10 +1097,7 @@ async function quoteEkubo(
     amount: intent.amount,
   });
   const quote = await fetchJson<EvmQuoterQuote>(url, fetcher);
-  const calculated = parseSignedAmount(
-    quote.total_calculated,
-    "total_calculated",
-  );
+  const calculated = quotedTotal(quote);
   const requested = BigInt(intent.amount);
   const exactOutput = intent.quoteType === "exact_output";
   if ((exactOutput && calculated >= 0n) || (!exactOutput && calculated <= 0n)) {
@@ -1132,6 +1129,13 @@ async function quoteEkubo(
     quoteExpiryTimestamp: null,
     expectedFillTime: null,
   };
+}
+
+function quotedTotal(quote: EvmQuoterQuote | null) {
+  return parseSignedAmount(
+    String(quote?.total_calculated),
+    "total_calculated",
+  );
 }
 
 /** So that a broken answer loses to another source instead of ending both. */
@@ -2452,6 +2456,19 @@ function normalizeResponseChainId(value: string | number): string {
   }
 }
 
+/** The error an upstream names itself, or its HTTP status. */
+function upstreamError(body: unknown, response: Response, url: string) {
+  const { code, name, error, message } = (body ?? {}) as Record<string, unknown>;
+  const firstText = (...values: unknown[]) =>
+    values.find((value) => typeof value === "string") as string | undefined;
+  return new ServiceError(
+    firstText(code, name) ?? "upstream_error",
+    firstText(error, message) ??
+      `${response.status} ${response.statusText} from ${url}`,
+    body,
+  );
+}
+
 async function fetchJson<T>(
   url: string,
   fetcher: Fetcher,
@@ -2478,25 +2495,7 @@ async function fetchJson<T>(
     );
   }
   if (!response.ok) {
-    const upstream = body as {
-      code?: unknown;
-      error?: unknown;
-      message?: unknown;
-      name?: unknown;
-    };
-    throw new ServiceError(
-      typeof upstream.code === "string"
-        ? upstream.code
-        : typeof upstream.name === "string"
-          ? upstream.name
-          : "upstream_error",
-      typeof upstream.error === "string"
-        ? upstream.error
-        : typeof upstream.message === "string"
-          ? upstream.message
-          : `${response.status} ${response.statusText} from ${url}`,
-      body,
-    );
+    throw upstreamError(body, response, url);
   }
   return body as T;
 }

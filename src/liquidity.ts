@@ -618,13 +618,13 @@ export function depositManager(input: {
 
 /** The pool's indexed price, refused when Core could not hold it. */
 export function indexedSqrtPrice(value: unknown): bigint {
-  if (typeof value !== "string") {
+  if (typeof value !== "string" || !/^(?:[0-9]+|0x[0-9a-fA-F]+)$/.test(value)) {
     throw new ServiceError(
       "invalid_upstream_response",
       "Indexed pool state has no exact sqrt_ratio",
     );
   }
-  const sqrtPrice = unsigned(value, "sqrt_ratio");
+  const sqrtPrice = BigInt(value);
   if (sqrtPrice < EVM_MIN_SQRT_RATIO || sqrtPrice > EVM_MAX_SQRT_RATIO) {
     throw new ServiceError(
       "invalid_upstream_response",

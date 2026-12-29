@@ -723,7 +723,7 @@ describe("any-ratio deposit through MCP", () => {
 
   it("goes on without the pool's liquidity by tick, and says the move is unknown", async () => {
     const row = (tick: unknown, net_liquidity_delta_diff: unknown) => () => Response.json({ data: [{ tick, net_liquidity_delta_diff }] });
-    for (const liquidity of [TIMEOUT, () => Response.json({}), () => Response.json({ data: [null] }), row(0, "x"), row(0, undefined), row(null, "1"), row(88_722_836, "1"), row(0.5, "1")]) {
+    for (const liquidity of [TIMEOUT, () => Response.json({}), () => Response.json({ data: [null] }), row(0, "x"), row(0, undefined), row(null, "1"), row(88_722_836, "1"), row(-88_722_836, "1"), row(0.5, "1")]) {
       for (const world of [{}, { ekubo: 990_000 }]) {
         const { spy } = mockWorld({ ...world, liquidity });
         const { swap, warnings } = (await success(args)).value.terms;
@@ -732,6 +732,33 @@ describe("any-ratio deposit through MCP", () => {
         spy.mockRestore();
       }
     }
+  });
+
+  it("passes over a better swap whose price move leaves nothing to deposit", async () => {
+    // Entirely in token1's hands, and the range needs token0 only. Ekubo's firm
+    // swap pays more, but takes the pool into the range, where both are needed.
+    let round = 0;
+    const input = { ...args, tick_lower: 1_000, tick_upper: 10_000, amount0: "0", amount1: E18.toString() };
+    const state = { ...STATE, liquidity: (100n * E18).toString() };
+    const { spy } = mockWorld({ state, zeroX: () => { throw new Error("replaced"); } });
+    const inner = globalThis.fetch;
+    globalThis.fetch = (async (request: string) => {
+      const url = new URL(String(request));
+      if (url.hostname === "api.0x.org") return zeroXQuote(url, 999_000, {});
+      if (url.hostname === "quoter.test") return ekuboQuote(url, ++round === 1 ? 990_000 : 999_500, "target", TARGET);
+      return inner(request);
+    }) as typeof fetch;
+    const { swap, deposit } = (await success(input)).value.terms;
+    globalThis.fetch = inner;
+    spy.mockRestore();
+    expect(swap).toMatchObject({ source: "0x", unavailable_sources: [{ source: "ekubo", code: "invalid_liquidity", retry_recommended: false }] });
+    expect(BigInt(deposit.minimum_liquidity)).toBeGreaterThan(0n);
+  });
+
+  it("names an empty answer from either provider", async () => {
+    const { spy } = mockWorld({ ekubo: () => Response.json(null), zeroX: () => Response.json(null, { status: 502 }) });
+    expect(content(await failure(args)).error.details.map((entry: Json) => entry.code)).toEqual(["invalid_upstream_response", "upstream_error"]);
+    spy.mockRestore();
   });
 
   it("adds to a position through the manager that minted it, in both tools", async () => {
@@ -819,7 +846,7 @@ describe("any-ratio deposit through MCP", () => {
       chain_id, sender, core_address, mode, pool_id, tick_lower, tick_upper, max_amount0: "1000", max_amount1: "1000", slippage_bps: 100, ...extra,
     } })).error;
     // Core's lowest and highest price are allowed, one unit past them is not.
-    for (const sqrt_ratio of ["0", "1", "18447191164202170523", (EVM_MAX_SQRT_RATIO + 1n).toString()]) {
+    for (const sqrt_ratio of ["abc", "-5", "0", "1", "18447191164202170523", (EVM_MAX_SQRT_RATIO + 1n).toString()]) {
       const { spy } = mockWorld({ state: { ...STATE, sqrt_ratio } });
       expect(await exact({})).toMatchObject({ code: "invalid_upstream_response" });
       expect(content(await failure(args)).error).toMatchObject({ code: "invalid_upstream_response" });

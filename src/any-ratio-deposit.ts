@@ -149,6 +149,9 @@ const NOTABLE_BPS = 100;
 /** Less accepted price movement than this and ordinary trading can revert it. */
 const TIGHT_BPS = 10;
 
+const NOTHING_TO_DEPOSIT =
+  "These amounts give no liquidity in this range within deposit_slippage_bps (too few base units to hold that tolerance), or more than a pool can hold. Use other amounts or a different range.";
+
 const FAILURE_POLICY: SimulationFailurePolicy = {
   ...DEPOSIT_FAILURE_POLICY,
   rpc_error: {
@@ -175,21 +178,11 @@ export async function prepareAnyRatioDeposit(
   const input = validateInput(raw);
   const pool = await targetPool(env, input, raw.poolId, fetcher);
   const swap = await firmSwap(env, input, pool, fetcher);
-  const range = {
-    ...pool.range,
-    sqrtPrice: swap?.effect.sqrtPrice ?? pool.sqrtPrice,
-  };
-  const guaranteed = amountsAfterSwap(input.amounts, swapAmounts(swap, true));
-  const terms = depositBounds({
-    maximum: trimToRatio(guaranteed, range),
-    range,
-    toleranceBps: input.depositSlippageBps,
-    checksPrice: canCheckPoolPrice(input.chainId, pool.poolKey.config),
-  });
+  const { range, terms } = depositAfter(input, pool, swap);
   if (terms === null) {
     throw new ServiceError(
       "invalid_liquidity",
-      "These amounts give no liquidity in this range within deposit_slippage_bps (too few base units to hold that tolerance), or more than a pool can hold. Use other amounts or a different range.",
+      NOTHING_TO_DEPOSIT,
     );
   }
   const tokens = await getTokens(
@@ -203,6 +196,26 @@ export async function prepareAnyRatioDeposit(
     fetcher,
   );
   return anyRatioResult({ input, pool, swap, range, terms, tokens });
+}
+
+/** The deposit a swap leaves room for. Its terms are null when there is none. */
+function depositAfter(
+  input: Validated,
+  pool: TargetPool,
+  swap: Omit<FirmSwap, "failures"> | null,
+) {
+  const range = {
+    ...pool.range,
+    sqrtPrice: swap?.effect.sqrtPrice ?? pool.sqrtPrice,
+  };
+  const guaranteed = amountsAfterSwap(input.amounts, swapAmounts(swap, true));
+  const terms = depositBounds({
+    maximum: trimToRatio(guaranteed, range),
+    range,
+    toleranceBps: input.depositSlippageBps,
+    checksPrice: canCheckPoolPrice(input.chainId, pool.poolKey.config),
+  });
+  return { range, terms };
 }
 
 function validateInput(input: AnyRatioDepositInput): Validated {
@@ -345,11 +358,25 @@ async function firmSwap(
       (swap) => assertSwapTerms(input, pool, plan, swap),
       fetcher,
     );
-    const best = swaps[0];
-    if (best === undefined) {
+    if (swaps.length === 0) {
       throw new ServiceError("quote_unavailable", "No usable quote", failures);
     }
-    return { ...best, plan, failures, effect: await effectOf(best.candidate) };
+    // The best output is no use when its swap moves the pool to where the
+    // amounts it leaves cannot be deposited.
+    const unfit: CandidateFailure[] = [];
+    for (const swap of swaps) {
+      const found = { ...swap, plan, effect: await effectOf(swap.candidate) };
+      if (depositAfter(input, pool, found).terms !== null) {
+        return { ...found, failures: [...failures, ...unfit] };
+      }
+      unfit.push({
+        source: swap.candidate.source,
+        code: "invalid_liquidity",
+        message: "What this swap leaves cannot be deposited at the price it moves the pool to",
+        retry_recommended: false,
+      });
+    }
+    throw new ServiceError("invalid_liquidity", NOTHING_TO_DEPOSIT);
   } catch (error) {
     throw noSwapError(error);
   }
@@ -643,25 +670,23 @@ function liquidityChange(entry: unknown): TickChange | null {
     string,
     unknown
   >;
-  return isTick(tick) && /^-?[0-9]+$/.test(String(delta))
+  return isTick(tick, EVM_MIN_TICK) && /^-?[0-9]+$/.test(String(delta))
     ? { tick: Number(tick), delta: BigInt(String(delta)) }
     : null;
 }
 
-/**
- * The API gives ticks as numbers; decimal strings are taken too. Core leaves a
- * pool one tick below the lowest when a swap takes it to the lowest price.
- */
-function isTick(value: unknown) {
+/** The API gives ticks as numbers; decimal strings are taken too. */
+function isTick(value: unknown, lowest: number) {
   return (
     /^-?[0-9]+$/.test(String(value)) &&
-    Number(value) >= EVM_MIN_TICK - 1 &&
+    Number(value) >= lowest &&
     Number(value) <= EVM_MAX_TICK
   );
 }
 
 function indexedTick(value: unknown): number {
-  if (!isTick(value)) {
+  // A swap to the lowest price leaves the pool one tick below the lowest.
+  if (!isTick(value, EVM_MIN_TICK - 1)) {
     throw new ServiceError(
       "invalid_upstream_response",
       "Indexed pool state has no usable tick",
@@ -738,7 +763,7 @@ function hopInput(
   };
 }
 
-function swapAmounts(swap: FirmSwap | null, isMinimum: boolean) {
+function swapAmounts(swap: Omit<FirmSwap, "failures"> | null, isMinimum: boolean) {
   return (
     swap && {
       sellToken0: swap.plan.sellToken0,
