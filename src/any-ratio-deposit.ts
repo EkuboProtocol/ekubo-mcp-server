@@ -59,7 +59,7 @@ import {
   positionOwnerValidation,
   positionsDepositSteps,
   uint128,
-  unsigned,
+  uint256,
   V3_CORE_ADDRESS,
   validateBounds,
 } from "./liquidity.js";
@@ -237,7 +237,7 @@ function validateInput(input: AnyRatioDepositInput): Validated {
     tokenId:
       input.tokenId === undefined
         ? undefined
-        : unsigned(input.tokenId, "token_id"),
+        : uint256(input.tokenId, "token_id"),
     tickLower: input.tickLower,
     tickUpper: input.tickUpper,
     amounts,
@@ -367,7 +367,7 @@ function swapIntent(input: Validated, pool: TargetPool, swap: RatioSwap) {
     quoteType: "exact_input" as const,
     amount: swap.amount.toString(),
     zeroXExcludedSources: ZERO_X_EKUBO_SOURCE,
-    refusesTaxedTokens: true,
+    fundsDeposit: true,
   };
 }
 
@@ -402,11 +402,7 @@ function noSwapError(error: unknown): unknown {
     return error;
   }
   const failures = error.details as CandidateFailure[];
-  // 0x answering that it has no liquidity is an answer, not an outage.
-  const retryable = failures.some(
-    ({ code, retry_recommended: isRetryable }) =>
-      isRetryable && code !== "quote_unavailable",
-  );
+  const retryable = failures.some((failure) => failure.retry_recommended);
   return new ServiceError(
     "quote_unavailable",
     `${
@@ -488,13 +484,6 @@ function assertSwapTerms(
   { candidate, prepared, minimumAmountOut }: ExecutableSwap,
 ) {
   const { tokenIn, tokenOut } = swapIntent(input, pool, plan);
-  if (candidate.source === "ekubo" && !canUseYulRouter(input.chainId)) {
-    // Without code at its address the call would succeed and swap nothing.
-    throw new ServiceError(
-      "unsupported_chain",
-      "Ekubo's router cannot swap on this chain",
-    );
-  }
   const unusable = unusableQuote(plan, candidate);
   if (unusable !== null) {
     throw new ServiceError(
@@ -595,7 +584,7 @@ function poolEffectReader(
     if (candidate.source !== "ekubo") {
       return unmoved(zeroXPoolUse(candidate.raw));
     }
-    const inputs = routeInputs(candidate.raw as EvmQuoterQuote, pool);
+    const inputs = readableRouteInputs(candidate.raw as EvmQuoterQuote, pool);
     if (inputs === null) return unmoved("yes");
     if (inputs.length === 0) return unmoved("no");
     ticks ??= poolTicks(env, input, pool, fetcher);
@@ -677,6 +666,15 @@ function routeInputs(
     );
   });
   return inputs.every((entry) => entry !== null) ? inputs : null;
+}
+
+/** `routeInputs`, with accounting that cannot be read taken as missing. */
+function readableRouteInputs(quote: EvmQuoterQuote, pool: TargetPool) {
+  try {
+    return routeInputs(quote, pool);
+  } catch {
+    return null;
+  }
 }
 
 function isSamePool(

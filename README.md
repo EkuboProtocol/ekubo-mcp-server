@@ -170,7 +170,8 @@ additional upstream fields.
   tokens, including only one, into any tick range of an initialized v3 pool. The
   server works out how much to swap, quotes Ekubo and 0x, and returns approvals,
   swap, price checks, deposit, refund and cleanup as one atomic plan, with the terms to show
-  the user and the step-by-step route for a wallet that cannot batch. See
+  the user. The wallet must support atomic batches; one that can batch the deposit but
+  not this swap gets a separate-swap route. See
   [Deposits from any amounts](docs/any-ratio-deposits.md)
 - `prepare_pool_initialization` — prepare a standalone, idempotent
   `maybeInitializePool` transaction for an exact v3 PoolKey and initial tick
@@ -613,8 +614,10 @@ If the wallet holds only one side, or amounts that do not fit the range, call
 `prepare_lp_position_deposit_any_ratio` instead: it swaps and deposits in one
 atomic plan sized on the swap's guaranteed minimum.
 
-Otherwise, and for a wallet that cannot batch the swap with the deposit, prepare
-and execute the swap as a separate wallet plan. Wait for its successful receipt, measure the actual token balance,
+Every LP deposit needs a wallet with atomic batches. Without them, stop before any
+swap, as no deposit can follow. Otherwise, for example from a third token or in a wallet
+that can batch the deposit but not this swap with it, prepare and execute the swap as a
+separate wallet plan. Wait for its successful receipt, measure the actual token balance,
 reserve native gas, and only then size and prepare the LP deposit. Never use an
 unconfirmed quote output as though it were a settled wallet balance.
 

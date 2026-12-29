@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, setSystemTime, spyOn } from "bun:test";
 import { toSqrtRatio } from "@ekubo/sdk";
-import { decodeFunctionData, encodeFunctionData, erc20Abi, getAddress, keccak256, parseAbi, stringToHex } from "viem";
+import { decodeFunctionData, encodeAbiParameters, encodeFunctionData, erc20Abi, getAddress, keccak256, parseAbi, stringToHex, toFunctionSelector } from "viem";
 import {
   amountsAfterSwap,
   liquidityFor,
@@ -369,15 +369,18 @@ const args = {
 };
 const POSITIONS_CALLS = ["mintAndDeposit", "deposit", "refundNativeToken"];
 
+const SETTLE_ORDERS = toFunctionSelector("lockAndExecuteVirtualOrders((address,address,bytes32))");
 const isPriceCheck = (data: string) => data.startsWith(encodeFunctionData({ abi: YUL_ROUTER_ABI, functionName: "quote", args: ["0x"] }).slice(0, 10));
 
 function describeSteps(plan: Json) {
   return plan.ordered_steps.map((step: Json) => {
     const { to, data } = step.transaction;
     if (to === YUL_ROUTER_ADDRESS && isPriceCheck(data)) return "check price";
-    if (to === YUL_ROUTER_ADDRESS || to === HOLDER) return "swap";
+    if (data.startsWith(SETTLE_ORDERS)) return `settle orders ${to}`;
+    const swappers = [YUL_ROUTER_ADDRESS, HOLDER];
+    if (swappers.includes(to)) return "swap";
     const { functionName, args: [spender, amount] = [] } = decodeFunctionData({ abi: [...erc20Abi, ...POSITIONS_DEPOSIT_ABI], data }) as unknown as { functionName: string; args?: any[] };
-    return functionName === "approve" ? `approve ${spender === YUL_ROUTER_ADDRESS || spender === HOLDER ? "swap" : "positions"}${amount === 0n ? " 0" : ""}` : functionName;
+    return functionName === "approve" ? `approve ${swappers.includes(spender) ? "swap" : "positions"}${amount === 0n ? " 0" : ""}` : functionName;
   });
 }
 function depositArgs(plan: Json) {
@@ -658,6 +661,37 @@ describe("any-ratio deposit through MCP", () => {
     expect(spy).not.toHaveBeenCalled();
   });
 
+  it("settles a TWAMM pool's due orders before checking and depositing, in both tools", async () => {
+    for (const extension of ["0xd47f1B1eDCfEaBb08F6eBd8FC337c27E636C75BA", "0xd4F1060cB9c1A13e1d2d20379b8aa2cF7541eD9b"]) {
+      const pool = derivePoolId({ token0: NATIVE, token1: USDC, extension, fee: "0", stableswapParams: { centerTick: 0, amplification: 0 } }) as ReturnType<typeof keyFor>;
+      const { spy } = mockWorld({ pool, route: "elsewhere" });
+      const { chain_id, sender, core_address, mode } = args;
+      const shared = { chain_id, sender, core_address, mode, pool_id: pool.pool_id, tick_lower: -88_722_835, tick_upper: 88_722_835 };
+      const { plan } = await success({ ...args, ...shared });
+      const deposit = [`settle orders ${extension}`, "check price", "check price", "mintAndDeposit"];
+      expect(describeSteps(plan)).toEqual(["swap", "approve positions", ...deposit, "refundNativeToken", "approve positions 0"]);
+      const settle = plan.ordered_steps.find((step: Json) => step.transaction.data.startsWith(SETTLE_ORDERS)).transaction;
+      expect(settle.value).toBe("0");
+      const { token0, token1, config } = pool.pool_key;
+      expect(settle.data.slice(10)).toBe(encodeAbiParameters([{ type: "address" }, { type: "address" }, { type: "bytes32" }], [token0, token1, config]).slice(2));
+      const exact = content(await rpc("tools/call", { name: "prepare_lp_position_deposit", arguments: {
+        ...shared, max_amount0: E18.toString(), max_amount1: E18.toString(), slippage_bps: 100,
+      } }));
+      const exactPlan = await (await fetchArtifact(exact.execution_plan_reference.url)).json() as Json;
+      expect(describeSteps(exactPlan)).toEqual(["approve positions", ...deposit, "refundNativeToken", "approve positions 0"]);
+      spy.mockRestore();
+    }
+  });
+
+  it("falls back to 0x when Ekubo's answer cannot be read", async () => {
+    const answered = (extra: Json) => () => Response.json({ block_number: 1, block_hash: "0x01", total_calculated: (2n * E18).toString(), ...extra });
+    for (const extra of [{}, { splits: null }, { splits: [] }, { splits: [{ route: [{}] }] }]) {
+      const { spy } = mockWorld({ ekubo: answered(extra) });
+      expect((await success(args)).value.terms.swap).toMatchObject({ source: "0x", unavailable_sources: [{ source: "ekubo", code: "invalid_upstream_response" }] });
+      spy.mockRestore();
+    }
+  });
+
   it("refuses a native 0x sale that could also pull a token", async () => {
     for (const tamper of [() => ({ token: DAI, amount: 100n, value: E18 / 2n }), ({ amount }: Json) => ({ token: DAI, value: amount })]) {
       const { spy } = mockWorld({ ekubo: NO_ROUTE, zeroX: 1_000_000, tamper });
@@ -670,11 +704,13 @@ describe("any-ratio deposit through MCP", () => {
     const refusal = async (input: Json) => JSON.stringify(content(await failure(input)).error.details);
     // zkSync Sepolia has no router; on MegaETH its swaps and quotes revert.
     for (const chain_id of ["300", "4326"]) {
-      mockWorld({ route: "elsewhere" });
-      expect(await refusal({ ...args, chain_id })).toContain("cannot swap on this chain");
-      // Asking again cannot help once 0x has no route either.
-      mockWorld({ route: "elsewhere", zeroX: ZERO_X_EMPTY });
-      expect(content(await failure({ ...args, chain_id })).error.message).not.toContain("retry the same call");
+      // Even a quoter that is down is no reason to ask again there.
+      const { quotes } = mockWorld({ ekubo: TIMEOUT, zeroX: ZERO_X_EMPTY });
+      const { message, details } = content(await failure({ ...args, chain_id })).error;
+      expect(message).not.toContain("retry the same call");
+      expect(details).toContainEqual({ source: "ekubo", code: "unsupported_chain", message: "Ekubo's router cannot swap on this chain", retry_recommended: false });
+      expect(details.every((entry: Json) => entry.retry_recommended === false)).toBe(true);
+      expect(quotes().some((url) => url.hostname === "quoter.test")).toBe(false);
     }
     for (const ekuboPartial of [true, 1, "true", "false"]) {
       mockWorld({ route: "elsewhere", ekuboPartial, zeroX: ZERO_X_EMPTY });
@@ -909,6 +945,7 @@ describe("any-ratio deposit through MCP", () => {
       [{ ...args, tick_upper: 88_722_836 }, "tick_upper"],
       [{ ...args, mode: "add_liquidity" }, "token_id"],
       [{ ...args, token_id: "1" }, "token_id"],
+      [{ ...args, mode: "add_liquidity", token_id: (1n << 256n).toString() }, "token_id exceeds uint256"],
       [{ ...args, core_address: OTHER }, "core_address"],
     ] as const) {
       expect(JSON.stringify(await failure(input as Json))).toContain(detail);

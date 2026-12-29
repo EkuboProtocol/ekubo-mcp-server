@@ -15,11 +15,13 @@ import {
   type EvmQuoterQuoteType,
   prepareSwapFromQuote,
   resolveQuotedExactInAmount,
+  quoterNodeToHop,
 } from "./yul-router.js";
 import {
   chainSupports,
   unsupportedIntegrationMessage,
 } from "./chain-support.js";
+import { canUseYulRouter } from "./contracts.js";
 import { swapDeadline } from "./swap-deadline.js";
 import {
   type PreparedTransaction,
@@ -82,10 +84,12 @@ export interface QuoteIntent {
   /** Asks 0x for this, in parts per million, in place of `slippageBps`. */
   zeroXSlippagePpm?: bigint;
   /**
-   * Fails the whole request, whatever other sources offer, when 0x reports a
-   * tax on transfers of either token.
+   * For swaps that must be executable and arrive in full. Refuses an Ekubo
+   * quote that cannot be executed on the chain, and fails the whole request,
+   * whatever other sources offer, when 0x reports a tax on transfers of either
+   * token.
    */
-  refusesTaxedTokens?: boolean;
+  fundsDeposit?: boolean;
 }
 
 export interface SwapPreparationIntent extends QuoteIntent {
@@ -601,7 +605,7 @@ export async function executableSwaps(
         source: candidate.source,
         code: failureCode(error),
         message: error instanceof Error ? error.message : String(error),
-        retry_recommended: failureCode(error) !== "unsupported_chain",
+        retry_recommended: true,
       });
     }
   }
@@ -1077,6 +1081,13 @@ async function quoteEkubo(
   intent: QuoteIntent,
   fetcher: Fetcher,
 ): Promise<QuoteCandidate> {
+  if (intent.fundsDeposit && !canUseYulRouter(intent.chainId)) {
+    // Without code at its address the call would succeed and swap nothing.
+    throw new ServiceError(
+      "unsupported_chain",
+      "Ekubo's router cannot swap on this chain",
+    );
+  }
   const url = buildQuoterQuoteUrl({
     quoterUrl: env.EKUBO_QUOTER_URL,
     chainId: intent.chainId,
@@ -1099,6 +1110,7 @@ async function quoteEkubo(
       quote,
     );
   }
+  if (intent.fundsDeposit) assertReadableRoute(quote);
   return {
     source: "ekubo",
     sourceUrl: url,
@@ -1120,6 +1132,21 @@ async function quoteEkubo(
     quoteExpiryTimestamp: null,
     expectedFillTime: null,
   };
+}
+
+/** So that a broken answer loses to another source instead of ending both. */
+function assertReadableRoute({ splits }: EvmQuoterQuote) {
+  try {
+    if (splits.flatMap(({ route }) => route.map(quoterNodeToHop)).length > 0) {
+      return;
+    }
+  } catch {
+    // Reported below.
+  }
+  throw new ServiceError(
+    "invalid_upstream_response",
+    "Ekubo quote has no route that can be executed",
+  );
 }
 
 const TAXED_TOKEN = "transfer_tax_token";
@@ -1188,10 +1215,10 @@ async function quoteZeroX(
     throw zeroXInputError(error) ?? error;
   });
   // Before anything else about the quote: the tax is the token's.
-  if (intent.refusesTaxedTokens) assertNoTransferTax(quote);
+  if (intent.fundsDeposit) assertNoTransferTax(quote);
   if (!quote.liquidityAvailable) {
     throw new ServiceError(
-      "quote_unavailable",
+      "insufficient_liquidity",
       "0x reported no liquidity for this pair",
       quote,
     );

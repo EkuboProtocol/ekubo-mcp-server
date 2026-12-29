@@ -23,6 +23,7 @@ import {
   positionStateQuery,
 } from "./position-state.js";
 import { getOwnedIndexedPosition } from "./positions.js";
+import { OLD_TWAMM_V3, settleOrdersTransaction, TWAMM_V3 } from "./twamm.js";
 
 const NATIVE_TOKEN = getAddress("0x0000000000000000000000000000000000000000");
 
@@ -65,8 +66,6 @@ const WRAPPED_NATIVE_BY_CHAIN: Record<
   "99901": { address: getAddress("0xbA876237B0F021A6c6D852d6c26E107997cC5E81"), symbol: "WHYPE" },
 };
 const ORACLE_V3 = getAddress("0x517E506700271AEa091b02f42756F5E174Af5230");
-const TWAMM_V3 = getAddress("0xd47f1B1eDCfEaBb08F6eBd8FC337c27E636C75BA");
-const OLD_TWAMM_V3 = getAddress("0xd4F1060cB9c1A13e1d2d20379b8aa2cF7541eD9b");
 const MANUAL_POOL_BOOSTER_V3 = getAddress(
   "0xddb1758118F65e13a91497015B8cB26801402761",
 );
@@ -80,9 +79,6 @@ const ORACLE_ABI = parseAbi([
 ]);
 const MANUAL_BOOSTER_ABI = parseAbi([
   "function boost((address token0,address token1,bytes32 config) poolKey,uint64 startTime,uint64 endTime,uint112 rate0,uint112 rate1) payable returns (uint112,uint112)",
-]);
-const TWAMM_ABI = parseAbi([
-  "function lockAndExecuteVirtualOrders((address token0,address token1,bytes32 config) poolKey)",
 ]);
 const ERC721_TRANSFER_ABI = parseAbi([
   "function safeTransferFrom(address from,address to,uint256 tokenId)",
@@ -398,19 +394,13 @@ export function prepareExecuteTwammVirtualOrders(input: {
 }) {
   const sender = getAddress(input.sender);
   const poolKey = normalizeExactPoolKey(input.poolKey);
-  const extension = getAddress(`0x${poolKey.config.slice(2, 42)}`);
-  if (extension !== TWAMM_V3 && extension !== OLD_TWAMM_V3) {
+  const transaction = settleOrdersTransaction(input.chainId, poolKey);
+  if (transaction === null) {
     throw new ServiceError(
       "invalid_extension",
       "The pool extension is not a supported current or legacy TWAMM extension",
     );
   }
-  const data = encodeFunctionData({
-    abi: TWAMM_ABI,
-    functionName: "lockAndExecuteVirtualOrders",
-    args: [poolKey],
-  });
-  const transaction = preparedTransaction(input.chainId, extension, data, 0n);
 
   return preparedUiAction({
     action: "ekubo_execute_twamm_virtual_orders",
@@ -420,7 +410,7 @@ export function prepareExecuteTwammVirtualOrders(input: {
     transaction,
     details: {
       permissionless_maintenance: true,
-      twamm_extension: extension,
+      twamm_extension: transaction.to,
     },
   });
 }

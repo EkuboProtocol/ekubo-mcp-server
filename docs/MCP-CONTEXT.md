@@ -78,8 +78,8 @@ and a signature or argument that does not match the plans' calldata silently
 sends every plan to owner review.
 The `/mcp` tools budget then grew from 142,500 to 145,000 characters (it had 432 left)
 for `prepare_lp_position_deposit_any_ratio`, about 2,300 characters. It names two
-separate slippage bounds, what each protects, and where the safe sequence for a
-non-atomic wallet is; without them an agent treats the deposit's price tolerance as
+separate slippage bounds, what each protects, and that a wallet without
+atomic batches must stop before any swap; without them an agent treats the deposit's price tolerance as
 ordinary swap slippage or sends the steps one by one. The Ekubo and combined
 endpoints fit their existing budgets.
 

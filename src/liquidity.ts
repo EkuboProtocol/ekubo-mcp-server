@@ -15,6 +15,7 @@ import {
   keccak256,
   numberToHex,
   stringToHex,
+  maxUint256,
 } from "viem";
 import {
   errorResultDecodePlan,
@@ -51,6 +52,7 @@ import {
   positionTokenIdentifiers,
 } from "./position-state.js";
 import { getOwnedIndexedPosition } from "./positions.js";
+import { settleOrdersTransaction } from "./twamm.js";
 
 type Fetcher = typeof fetch;
 
@@ -419,8 +421,8 @@ export const DEPOSIT_FAILURE_POLICY: SimulationFailurePolicy = {
 
 /**
  * Every step that puts bounded amounts into a range: approvals, an optional
- * pool initialization, the price checks, the deposit, the native refund and
- * the allowance cleanup. An omitted tokenId mints.
+ * pool initialization, the settling of a TWAMM pool's due orders, the price
+ * checks, the deposit, the native refund and the allowance cleanup. An omitted tokenId mints.
  *
  * One step per Positions call rather than a `multicall` payload. A wallet
  * cannot police an opaque `bytes[]`, so nesting would reduce the whole
@@ -491,9 +493,16 @@ export function positionsDepositSteps(input: {
     abi: POSITIONS_DEPOSIT_ABI,
     functionName: "refundNativeToken",
   });
+  // Positions sizes the deposit before the extension settles its due orders,
+  // so any move they make would put one side over its maximum. The checks
+  // settle them too, but undo it.
+  const settleOrders = settleOrdersTransaction(chainId, poolKey);
   return [
     ...approve("approval"),
     ...(input.initializeCall == null ? [] : [call(input.initializeCall)]),
+    ...(settleOrders === null
+      ? []
+      : [{ kind: "execution" as const, transaction: settleOrders }]),
     ...priceCheckTransactions({
       chainId,
       poolKey,
@@ -655,7 +664,7 @@ export async function prepareLpPositionDeposit(
   const tokenId =
     input.tokenId === undefined
       ? undefined
-      : unsigned(input.tokenId, "token_id");
+      : uint256(input.tokenId, "token_id");
   if (
     (input.mode === "mint_new" && tokenId !== undefined) ||
     (input.mode === "add_liquidity" && tokenId === undefined)
@@ -1389,6 +1398,14 @@ export function unsigned(value: string | number, label: string) {
     );
   }
   return BigInt(value);
+}
+
+export function uint256(value: string, label: string) {
+  const parsed = unsigned(value, label);
+  if (parsed > maxUint256) {
+    throw new ServiceError("invalid_input", `${label} exceeds uint256`);
+  }
+  return parsed;
 }
 
 export function uint128(value: string, label: string) {

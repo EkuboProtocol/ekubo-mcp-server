@@ -64,6 +64,12 @@ moves, no approval is needed and a pool without liquidity keeps its price.
 Extensions run first as they do in a swap, so TWAMM pools are checked after their
 due orders. The two calls cost about 50,000 gas.
 
+**TWAMM pools.** Positions sizes the deposit at the stored price, and only then does the
+extension settle the orders due since the last block. Any move they make puts one side
+over its maximum and reverts the deposit (`DepositFailedDueToPriceMovement`). So the plan
+calls the extension's `lockAndExecuteVirtualOrders` right before the checks. Anyone may
+make that call. It is not undone, so the checks and the deposit meet the same price.
+
 **One-sided ranges.** When the expected price is at or past an end of the range, only
 one token is used. The other is never sent or approved, whatever the caller gave:
 with it, the deposit could go through once the price is inside the range. The plan
@@ -120,4 +126,5 @@ The checks mean nothing in a separate transaction. Every deposit plan has more t
 one step and requires `atomic_batch`; a wallet must not send the steps one by one.
 
 A wallet policy that lists allowed calls must allow `quote(bytes)` (`0xedfa3568`) on
-the Yul router, `0xaFD6eBC00c04c5162E86AB0A7EF3CA3e7cB08aa6`, with no value.
+the Yul router, `0xaFD6eBC00c04c5162E86AB0A7EF3CA3e7cB08aa6`, with no value. For TWAMM
+pools it must also allow `lockAndExecuteVirtualOrders` on the pool's extension.
